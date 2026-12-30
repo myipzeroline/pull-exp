@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="th">
+	<head><meta charset="utf-8" /><title>ผลหวยวันนี้ | fixture</title></head>
+	<body data-sveltekit-preload-data="hover">
+		<div style="display: contents"><main><h1>ผลหวยล่าสุด</h1></main>
+			<script>
+				{
+					__sveltekit_fixture = {
+						base: new URL(".", location).pathname.slice(0, -1)
+					};
+
+					const element = document.currentScript.parentElement;
+
+					Promise.all([
+						import("./_app/immutable/entry/start.FIXTURE.js"),
+						import("./_app/immutable/entry/app.FIXTURE.js")
+					]).then(([kit, app]) => {
+						kit.start(app, element, {
+							node_ids: [0, 9],
+							data: [{type:"data",data:{list:[{id:1,type:"official",fn:"goverment",en:"goverment",th:"รัฐบาลไทย",flag:"thailand",link:"https://news.sanook.com/lotto/",time:"16:00",status:true,isVisible:true},{id:71,type:"stock",fn:"dji",en:"dji",th:"ดาวโจนส์",flag:"united-states",link:"https://www.google.com/finance/quote/.DJI:INDEXDJX",time:"04:00",status:true,isVisible:true},{id:51,type:"laos",fn:"laosvip",en:"laosvip",th:"ลาว VIP",flag:"laos",link:"https://www.laosviplot.com/",time:"21:30",status:false,isVisible:true}]},uses:{}},{type:"data",data:{result:[{id:149855,lottosType:"stock",lottosFlag:"united-states",lottosName:"dji",lottosTH:"ดาวโจนส์",lottosDate:"2026-12-28T17:00:00.000Z",lottosTime:"03:30",lottosNumber:"594",lottosUnder:"98",logTime:"2026-12-29T21:40:30.032Z",createdAt:"2026-12-29T21:40:30.032Z",updatedAt:"2026-12-29T21:40:30.032Z"},{id:149820,lottosType:"laos",lottosFlag:"laos",lottosName:"laosvip",lottosTH:"ลาว VIP",lottosDate:"2026-12-28T17:00:00.000Z",lottosTime:"21:30",lottosNumber:"83120",lottosUnder:"31",logTime:"2026-12-29T14:30:05.514Z",createdAt:"2026-12-29T14:30:05.514Z",updatedAt:"2026-12-29T14:30:05.514Z"},{id:149999,lottosType:"other",lottosFlag:"laos",lottosName:"xbad",lottosTH:"ทดสอบ",lottosDate:"2026-12-29T17:00:00.000Z",lottosTime:"10:00",lottosNumber:"xxx",lottosUnder:"12",logTime:"2026-12-30T03:00:00.000Z",createdAt:"2026-12-30T03:00:00.000Z",updatedAt:"2026-12-30T03:00:00.000Z"}],lottoLinks:[{id:1,type:"official",en:"goverment",th:"รัฐบาลไทย",flag:"thailand",time:"16:00"},{id:71,type:"stock",en:"dji",th:"ดาวโจนส์",flag:"united-states",time:"04:00"},{id:51,type:"laos",en:"laosvip",th:"ลาว VIP",flag:"laos",time:"21:30"}],isSystemDown:false},uses:{}}],
+							form: null,
+							error: null
+						});
+					});
+				}
+			</script>
+		</div>
+	</body>
+</html>

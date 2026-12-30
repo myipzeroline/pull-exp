@@ -1,0 +1,80 @@
+const STALE_AFTER_SEC = 300;
+// Health is public and unthrottled: probe the DB at most this often, outages included.
+const PROBE_TTL_MS = 5000;
+
+// Error *messages* are deliberately not exposed here (they can carry internal hosts/ports); see job_status / logs.
+const jobSchema = {
+  type: 'object',
+  properties: {
+    lastSuccessAt: { type: ['string', 'null'], format: 'date-time' },
+    lastErrorAt: { type: ['string', 'null'], format: 'date-time' },
+    lastStats: { type: ['object', 'null'], additionalProperties: true },
+  },
+};
+
+const healthSchema = {
+  type: 'object',
+  properties: {
+    ok: { type: 'boolean' },
+    data: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['ok', 'degraded', 'down'] },
+        db: { type: 'string', enum: ['up', 'down'] },
+        lastPollAgeSec: { type: ['integer', 'null'] },
+        jobs: { type: 'object', additionalProperties: jobSchema },
+        version: { type: 'string' },
+        uptimeSec: { type: 'integer' },
+      },
+    },
+  },
+};
+
+/** GET /v1/health — public. 503 when the DB is unreachable; "degraded" when polling is stale. */
+export default async function healthRoutes(app, { repos, cache, now, version, startedAt }) {
+  /** Never throws: a DB outage is a result ({ db: 'down' }) so it is cached like any other. */
+  async function probe() {
+    try {
+      await repos.ping();
+      const jobs = {};
+      for (const j of await repos.jobStatus.all()) {
+        jobs[j.job] = { lastSuccessAt: j.lastSuccessAt, lastErrorAt: j.lastErrorAt, lastStats: j.lastStats };
+      }
+      return { db: 'up', jobs };
+    } catch {
+      return { db: 'down', jobs: {} };
+    }
+  }
+
+  app.get(
+    '/health',
+    {
+      schema: {
+        tags: ['system'],
+        summary: 'Service health (no API key needed)',
+        description: '`degraded` when the scraper has not completed a poll in the last 5 minutes; HTTP 503 when the database is down.',
+        security: [],
+        response: { 200: healthSchema, 503: healthSchema },
+      },
+    },
+    async (request, reply) => {
+      const { db, jobs } = await cache.wrap('health-probe', PROBE_TTL_MS, probe);
+      const lastPoll = jobs['poll-latest']?.lastSuccessAt;
+      const lastPollAgeSec = lastPoll ? Math.round((now().getTime() - new Date(lastPoll).getTime()) / 1000) : null;
+      const status = db === 'down' ? 'down' : lastPollAgeSec === null || lastPollAgeSec > STALE_AFTER_SEC ? 'degraded' : 'ok';
+
+      reply.code(db === 'down' ? 503 : 200).header('cache-control', 'no-store');
+      return {
+        ok: db === 'up',
+        data: {
+          status,
+          db,
+          lastPollAgeSec,
+          jobs,
+          version,
+          uptimeSec: Math.round((now().getTime() - startedAt.getTime()) / 1000),
+        },
+      };
+    },
+  );
+}

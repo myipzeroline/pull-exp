@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ผลหวยล่าสุด — ตัวอย่างการเรียก lt-api</title>
+  <style>
+    :root { --ink: #1d1d1f; --muted: #6e6e73; --line: #e5e5ea; --accent: #b4232a; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: "Noto Sans Thai", system-ui, sans-serif; color: var(--ink); background: #fafafa; }
+    main { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
+    h1 { font-size: 1.5rem; margin: 0 0 4px; }
+    .status { color: var(--muted); font-size: .875rem; margin-bottom: 24px; }
+    h2 { font-size: 1.05rem; margin: 28px 0 8px; padding-bottom: 6px; border-bottom: 2px solid var(--accent); }
+    table { width: 100%; border-collapse: collapse; background: #fff; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; font-size: .95rem; }
+    th { font-weight: 600; color: var(--muted); font-size: .8rem; }
+    td.num { font-variant-numeric: tabular-nums; font-weight: 700; letter-spacing: .04em; }
+    .error { color: var(--accent); }
+  </style>
+</head>
+<body>
+<main>
+  <h1>ผลหวยล่าสุด</h1>
+  <div class="status" id="status">กำลังโหลด…</div>
+  <div id="results"></div>
+</main>
+<script>
+  // ตั้งค่า 2 บรรทัดนี้ให้ตรงกับเซิร์ฟเวอร์ของคุณ
+  const API_BASE = 'http://localhost:3000';
+  const API_KEY = 'lt_ใส่คีย์ของเว็บนี้';
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const thaiDate = (iso) => new Date(`${iso}T00:00:00+07:00`).toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Bangkok' });
+
+  async function load() {
+    try {
+      const res = await fetch(`${API_BASE}/v1/results/latest`, { headers: { 'x-api-key': API_KEY } });
+      const body = await res.json();
+      if (!body.ok) throw new Error(`${body.error.code}: ${body.error.message}`);
+
+      const groups = new Map();
+      for (const r of body.data) {
+        if (!groups.has(r.typeName)) groups.set(r.typeName, []);
+        groups.get(r.typeName).push(r);
+      }
+      $('results').innerHTML = [...groups].map(([typeName, rows]) => `
+        <h2>${esc(typeName)}</h2>
+        <table>
+          <thead><tr><th>หวย</th><th>งวดวันที่</th><th>ผลรางวัล</th><th>3 ตัวบน</th><th>2 ตัวล่าง</th></tr></thead>
+          <tbody>${rows.map((r) => `
+            <tr>
+              <td>${esc(r.name)}</td>
+              <td>${esc(thaiDate(r.drawDate))} ${esc(r.drawTime ?? '')}</td>
+              <td class="num">${esc(r.number)}</td>
+              <td class="num">${esc(r.top3)}</td>
+              <td class="num">${esc(r.bottom2)}</td>
+            </tr>`).join('')}
+          </tbody>
+        </table>`).join('');
+      $('status').textContent = `${body.meta.count} หวย · อัปเดต ${new Date(body.meta.generatedAt).toLocaleTimeString('th-TH')}`;
+    } catch (err) {
+      $('status').innerHTML = `<span class="error">โหลดผลไม่สำเร็จ — ${esc(err.message)}</span>`;
+    }
+  }
+
+  load();
+  setInterval(load, 60000); // ผลใหม่เข้าระบบทุก ~1 นาที
+</script>
+</body>
+</html>

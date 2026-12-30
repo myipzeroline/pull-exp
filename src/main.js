@@ -1,0 +1,89 @@
+import pino from 'pino';
+import { ConfigError, loadConfig, loadDotEnv } from './config.js';
+import { createPool } from './db/pool.js';
+import { runMigrations } from './db/migrate.js';
+import { createRepos } from './db/index.js';
+import { buildApp } from './api/app.js';
+import { createFetcher } from './source/fetcher.js';
+import { createPollLatest } from './jobs/poll-latest.js';
+import { createSyncHistory } from './jobs/sync-history.js';
+import { startScheduler } from './jobs/scheduler.js';
+
+const SHUTDOWN_TIMEOUT_MS = 20000;
+
+loadDotEnv();
+let config;
+try {
+  config = loadConfig();
+} catch (err) {
+  console.error(err instanceof ConfigError ? err.message : err);
+  process.exit(1);
+}
+
+const log = pino({ level: config.logLevel, base: { app: 'lt-api', role: config.role } });
+
+async function main() {
+  const pool = createPool(config.db, { log });
+  const applied = await runMigrations(pool);
+  if (applied.length) log.info({ applied }, 'applied database migrations');
+  const repos = createRepos(pool);
+
+  let app;
+  let scheduler;
+
+  if (config.role !== 'worker') {
+    app = await buildApp({ config, repos });
+    await app.listen({ host: config.host, port: config.port });
+  }
+
+  if (config.role !== 'api') {
+    const fetcher = createFetcher({ ...config.scraper, log: log.child({ component: 'fetcher' }) });
+    const jobLog = log.child({ component: 'jobs' });
+    scheduler = startScheduler({
+      jobs: {
+        'poll-latest': createPollLatest({ fetcher, repos, log: jobLog }),
+        'sync-history': createSyncHistory({ fetcher, repos, log: jobLog }),
+      },
+      repos,
+      log: jobLog,
+      pollIntervalMs: config.scraper.pollIntervalMs,
+      historyIntervalMs: config.scraper.historyIntervalMs,
+    });
+    log.info(
+      { source: config.scraper.baseUrl, pollIntervalMs: config.scraper.pollIntervalMs, historyIntervalMs: config.scraper.historyIntervalMs },
+      'scraper started',
+    );
+  }
+
+  let shuttingDown = false;
+  const shutdown = async (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    log.info({ signal }, 'shutting down');
+    const force = setTimeout(() => {
+      log.error('shutdown took too long; exiting');
+      process.exit(1);
+    }, SHUTDOWN_TIMEOUT_MS);
+    force.unref();
+    try {
+      await scheduler?.stop();
+      await app?.close();
+      await pool.end();
+    } catch (err) {
+      log.error({ err }, 'error during shutdown');
+    }
+    process.exit(0);
+  };
+  process.once('SIGINT', () => shutdown('SIGINT'));
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+}
+
+process.on('unhandledRejection', (err) => {
+  log.fatal({ err }, 'unhandled promise rejection');
+  process.exit(1);
+});
+
+main().catch((err) => {
+  log.fatal({ err }, 'failed to start');
+  process.exit(1);
+});

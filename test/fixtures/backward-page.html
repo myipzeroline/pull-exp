@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="th">
+	<head><meta charset="utf-8" /><title>ผลรัฐบาลไทยย้อนหลัง | fixture</title></head>
+	<body>
+		<div style="display: contents">
+			<script>
+				{
+					__sveltekit_fixture = { base: new URL(".", location).pathname.slice(0, -1) };
+					const element = document.currentScript.parentElement;
+					Promise.all([
+						import("./_app/immutable/entry/start.FIXTURE.js"),
+						import("./_app/immutable/entry/app.FIXTURE.js")
+					]).then(([kit, app]) => {
+						kit.start(app, element, {
+							node_ids: [0, 4],
+							data: [{type:"data",data:{list:[{id:1,type:"official",fn:"goverment",en:"goverment",th:"รัฐบาลไทย",flag:"thailand",link:"https://news.sanook.com/lotto/",time:"16:00",status:true,isVisible:true}]},uses:{}},{type:"data",data:{result:[{id:148085,lottosType:"official",lottosFlag:"thailand",lottosName:"goverment",lottosTH:"รัฐบาลไทย",lottosDate:"2026-12-16T17:00:00.000Z",lottosTime:"16:00",lottosNumber:"605203",lottosUnder:"01",logTime:"2026-12-17T09:00:00.000Z",createdAt:"2026-12-17T09:00:00.000Z",updatedAt:"2026-12-17T09:00:00.000Z"},{id:98001,lottosType:"official",lottosFlag:"thailand",lottosName:"goverment",lottosTH:"รัฐบาลไทย",lottosDate:"2025-09-16T00:00:00.000Z",lottosTime:"16:00",lottosNumber:"074646",lottosUnder:"57",logTime:"2025-09-16T09:00:00.000Z",createdAt:"2025-09-16T09:00:00.000Z",updatedAt:"2025-09-16T09:00:00.000Z"}],all:150,page:2,post:{id:1,type:"official",fn:"goverment",en:"goverment",th:"รัฐบาลไทย",link:"https://news.sanook.com/lotto/",flag:"thailand",time:"16:00",content:"\u003Ch2>หวยรัฐบาลไทยคืออะไร\u003C/h2>",contentBackward:"",contentCalculate:"คำนวณรัฐบาลไทย",status:true,isVisible:true,createdAt:"2026-01-19T11:37:17.048Z",updatedAt:"2026-12-12T10:02:58.604Z"},isSystemDown:false},uses:{search_params:["page"]}}],
+							form: null,
+							error: null
+						});
+					});
+				}
+			</script>
+		</div>
+	</body>
+</html>

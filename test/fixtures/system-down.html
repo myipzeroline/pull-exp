@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="th">
+	<body>
+		<div style="display: contents">
+			<script>
+				{
+					const element = document.currentScript.parentElement;
+					Promise.all([import("./a.js"), import("./b.js")]).then(([kit, app]) => {
+						kit.start(app, element, {
+							node_ids: [0, 9],
+							data: [{type:"data",data:{list:[{id:1,type:"official",fn:"goverment",en:"goverment",th:"รัฐบาลไทย",flag:"thailand",link:"https://news.sanook.com/lotto/",time:"16:00",status:true,isVisible:true}]},uses:{}},{type:"data",data:{result:[],lottoLinks:[],isSystemDown:true},uses:{}}],
+							form: null,
+							error: null
+						});
+					});
+				}
+			</script>
+		</div>
+	</body>
+</html>

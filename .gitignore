@@ -1,0 +1,13 @@
+node_modules/
+.env
+.env.*
+!.env.example
+coverage/
+*.log
+.DS_Store
+
+# docs are kept local only
+*.md
+
+# local agent workspace (ledger, logs)
+.superpowers/
