@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import {
   hashPassword, verifyPassword, passwordProblem, temporaryPassword, createVault,
-  totpAt, verifyTotp, newTotpSecret, base32Encode, otpauthUri, safeEqual,
+  totpAt, verifyTotp, newTotpSecret, base32Encode, otpauthUri, safeEqual, newRecoveryCode, canonicalRecoveryCode,
 } from '../../src/lib/security.js';
 
 // RFC 6238 appendix B, SHA1, seed "12345678901234567890" (truncated to 6 digits)
@@ -71,4 +71,22 @@ test('safeEqual compares without throwing on different lengths', () => {
   assert.equal(safeEqual('abc', 'abc'), true);
   assert.equal(safeEqual('abc', 'abcd'), false);
   assert.equal(safeEqual(undefined, 'x'), false);
+});
+
+test('recovery codes: XXXX-XXXX from an unambiguous alphabet; typing variants normalize; others are not codes', () => {
+  for (let i = 0; i < 200; i += 1) assert.match(newRecoveryCode(), /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$/);
+  assert.equal(canonicalRecoveryCode(' abcd-efgh '), 'ABCDEFGH');
+  assert.equal(canonicalRecoveryCode('ABCD EFGH'), 'ABCDEFGH');
+  assert.equal(canonicalRecoveryCode('123456'), null, 'a TOTP code is not a recovery code');
+  assert.equal(canonicalRecoveryCode('ABCD-EFG0'), null, '0 is not in the alphabet');
+  assert.equal(canonicalRecoveryCode(undefined), null);
+});
+
+test('vault.mac is a keyed, deterministic hash (a leaked table alone cannot be brute-forced)', () => {
+  const a = createVault(randomBytes(32).toString('base64'));
+  const b = createVault(randomBytes(32).toString('base64'));
+  assert.match(a.mac('ABCDEFGH'), /^[0-9a-f]{64}$/);
+  assert.equal(a.mac('ABCDEFGH'), a.mac('ABCDEFGH'));
+  assert.notEqual(a.mac('ABCDEFGH'), b.mac('ABCDEFGH'));
+  assert.notEqual(a.mac('ABCDEFGH'), a.mac('ABCDEFGJ'));
 });

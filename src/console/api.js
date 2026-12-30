@@ -3,10 +3,10 @@ import { ApiError } from '../api/errors.js';
 import { drawToJson, lotteryToJson, resultToJson, typeName } from '../api/serializers.js';
 import { isValidDateString, todayBangkok } from '../lib/time.js';
 import { safeEqual } from '../lib/security.js';
+import { SCRAPER_LEASE } from '../db/leases-repo.js';
 import { SLUG_RE } from '../source/exphuay-parse.js';
 
 const LOGIN_PER_MIN = 10;
-const STALE_AFTER_SEC = 300;
 const PREFIX = '/admin/api';
 
 const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'integer', minimum: 1 } } };
@@ -16,8 +16,38 @@ const pageQuery = (maxLimit = 100, defLimit = 30) => ({
   properties: { page: { type: 'integer', minimum: 1, maximum: 100000, default: 1 }, limit: { type: 'integer', minimum: 1, maximum: maxLimit, default: defLimit } },
 });
 const body = (properties, required = []) => ({ type: 'object', additionalProperties: false, required, properties });
+const drawParams = {
+  type: 'object',
+  required: ['slug', 'date'],
+  properties: { slug: { type: 'string', pattern: SLUG_RE.source }, date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' } },
+};
+const reasonField = { type: 'string', minLength: 3, maxLength: 500 };
+const RECENT_CORRECTION_DAYS = 7;
 const origins = { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 300 } };
 const rpm = { type: ['integer', 'null'], minimum: 1, maximum: 100000 };
+
+/** A draw as the console shows it: the public fields plus who locked it and what the source says. */
+const drawDetailJson = (d) => ({
+  ...drawToJson(d),
+  locked: Boolean(d.locked),
+  lockedAt: d.lockedAt ?? null,
+  lockedBy: d.lockedBy ?? null,
+  lockedReason: d.lockedReason ?? null,
+  sourceTop: d.sourceTop ?? null,
+  sourceBottom: d.sourceBottom ?? null,
+});
+
+const revisionToJson = (r) => ({
+  id: Number(r.id), slug: r.slug, name: r.nameTh, type: r.type, flag: r.flag ?? null, drawDate: r.drawDate,
+  oldTop: r.oldTop, oldBottom: r.oldBottom, newTop: r.newTop, newBottom: r.newBottom,
+  origin: r.origin, actorLabel: r.actorLabel ?? null, reason: r.reason ?? null, at: r.at,
+});
+
+const conflictToJson = (d) => ({
+  slug: d.slug, name: d.nameTh, type: d.type, flag: d.flag ?? null, drawDate: d.drawDate,
+  number: d.topNumber, bottom2: d.bottomNumber, sourceTop: d.sourceTop, sourceBottom: d.sourceBottom,
+  lockedBy: d.lockedBy ?? null, lockedAt: d.lockedAt ?? null, lockedReason: d.lockedReason ?? null,
+});
 
 const keyToJson = (k) => ({
   id: k.id, name: k.name, prefix: k.prefix, allowedOrigins: k.allowedOrigins, rateLimitPerMin: k.rateLimitPerMin,
@@ -91,6 +121,9 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
     if (found.user.must_change_password && !req.routeOptions.config?.allowPasswordChange) {
       throw new ApiError(403, 'password_change_required', 'ต้องเปลี่ยนรหัสผ่านก่อนใช้งาน');
     }
+    if (auth.mfaSetupRequired(found.user) && !req.routeOptions.config?.allowMfaSetup) {
+      throw new ApiError(403, 'mfa_setup_required', 'บัญชี admin ต้องเปิดใช้ 2FA ก่อนใช้งาน');
+    }
     req.user = found.user;
     req.session = found.session;
     req.token = token;
@@ -116,7 +149,7 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
     return { ok: true, data: { mfaRequired: r.mfaRequired, user: r.user } };
   });
 
-  route('POST', '/login/totp', { schema: { body: body({ code: { type: 'string', maxLength: 10 } }, ['code']) } }, async (req) => {
+  route('POST', '/login/totp', { schema: { body: body({ code: { type: 'string', maxLength: 20 } }, ['code']) } }, async (req) => {
     throttleLogin(req.ip);
     await auth.verifyLoginTotp(readCookie(req), req.body.code, req.ip);
     return { ok: true, data: null };
@@ -130,30 +163,39 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
 
   // ---------- my account ----------
 
-  route('GET', '/me', { ...authed(), config: { allowPasswordChange: true } }, async (req) => ({
+  route('GET', '/me', { ...authed(), config: { allowPasswordChange: true, allowMfaSetup: true } }, async (req) => ({
     ok: true,
-    data: { user: auth.publicUser(req.user), csrf: req.session.csrf },
+    data: {
+      user: auth.publicUser(req.user),
+      csrf: req.session.csrf,
+      recoveryCodesLeft: req.user.totp_enabled ? await auth.recoveryCodesLeft(req.user) : 0,
+    },
   }));
 
   route('POST', '/me/password', {
     ...authed(),
-    config: { allowPasswordChange: true },
+    config: { allowPasswordChange: true, allowMfaSetup: true },
     schema: { body: body({ current: { type: 'string', maxLength: 200 }, next: { type: 'string', maxLength: 200 } }, ['current', 'next']) },
   }, async (req) => {
     await auth.changePassword(req.user, req.body.current, req.body.next, { keepSession: req.session.id, ip: req.ip });
     return { ok: true, data: null };
   });
 
-  route('POST', '/me/totp/setup', authed(), async (req) => {
+  route('POST', '/me/totp/setup', { ...authed(), config: { allowMfaSetup: true } }, async (req) => {
     const { secret, uri } = await auth.totpSetup(req.user);
     const svg = await QRCode.toString(uri, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' });
     return { ok: true, data: { secret, qr: `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}` } };
   });
 
-  route('POST', '/me/totp/enable', { ...authed(), schema: { body: body({ code: { type: 'string', maxLength: 10 } }, ['code']) } }, async (req) => {
-    await auth.totpEnable(req.user, req.body.code, { ip: req.ip });
-    return { ok: true, data: null };
-  });
+  route('POST', '/me/totp/enable', {
+    ...authed(),
+    config: { allowMfaSetup: true },
+    schema: { body: body({ code: { type: 'string', maxLength: 10 } }, ['code']) },
+  }, async (req) => ({ ok: true, data: await auth.totpEnable(req.user, req.body.code, { ip: req.ip }) }));
+
+  route('POST', '/me/recovery-codes', { ...authed(), schema: { body: body({ password: { type: 'string', maxLength: 200 } }, ['password']) } }, async (req) => ({
+    ok: true, data: { recoveryCodes: await auth.regenerateRecoveryCodes(req.user, req.body.password, { ip: req.ip }) },
+  }));
 
   route('POST', '/me/totp/disable', { ...authed(), schema: { body: body({ password: { type: 'string', maxLength: 200 } }, ['password']) } }, async (req) => {
     await auth.totpDisable(req.user, req.body.password, { ip: req.ip });
@@ -164,9 +206,11 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
 
   route('GET', '/overview', authed(), async () => {
     const date = todayBangkok(now());
-    const [counts, jobs, draws, today, keys] = await Promise.all([
+    const [counts, jobs, draws, today, keys, recent, conflicts] = await Promise.all([
       repos.lotteries.counts(), repos.jobStatus.all(), repos.draws.count(), repos.draws.byDate(date), repos.apiKeys.list(),
+      repos.draws.revisions({ page: 1, limit: 10 }), repos.draws.conflictsList(),
     ]);
+    const since = now().getTime() - RECENT_CORRECTION_DAYS * 86_400_000;
     const byJob = Object.fromEntries(jobs.map((j) => [j.job, j]));
     const lastPollAt = byJob['poll-latest']?.lastSuccessAt ?? null;
     const lastPollAgeSec = lastPollAt ? Math.max(0, Math.round((now() - new Date(lastPollAt)) / 1000)) : null;
@@ -174,7 +218,7 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
       ok: true,
       data: {
         date,
-        health: { status: lastPollAgeSec === null || lastPollAgeSec > STALE_AFTER_SEC ? 'degraded' : 'ok', lastPollAt, lastPollAgeSec },
+        health: { status: lastPollAgeSec === null || lastPollAgeSec > config.scraper.staleAfterSec ? 'degraded' : 'ok', lastPollAt, lastPollAgeSec },
         jobs: byJob,
         counts: {
           lotteries: counts.total, active: counts.active, historySynced: counts.historySynced, draws, today: today.length,
@@ -182,6 +226,8 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
           requests: keys.reduce((sum, k) => sum + k.requestCount, 0),
         },
         today: today.map(resultToJson),
+        corrections: recent.items.filter((r) => new Date(r.at).getTime() >= since).map(revisionToJson),
+        conflicts: conflicts.map(conflictToJson),
       },
     };
   });
@@ -214,21 +260,97 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
   route('GET', '/lotteries/:slug/results', { ...authed(), schema: { params: slugParams, querystring: pageQuery(100, 30) } }, async (req) => {
     const { page, limit } = req.query;
     const { items, total } = await repos.draws.history(req.params.slug, { page, limit });
-    return { ok: true, data: { items: items.map(drawToJson), page, limit, total, totalPages: Math.ceil(total / limit) } };
+    return { ok: true, data: { items: items.map(drawDetailJson), page, limit, total, totalPages: Math.ceil(total / limit) } };
+  });
+
+  // ---------- result corrections ----------
+
+  const validDrawDate = (date) => {
+    if (!isValidDateString(date)) throw new ApiError(400, 'INVALID_REQUEST', 'วันที่ไม่ถูกต้อง (YYYY-MM-DD)');
+    if (date > todayBangkok(now())) throw new ApiError(400, 'INVALID_REQUEST', 'วันที่ยังมาไม่ถึง');
+  };
+  const reasonOf = (req) => {
+    const reason = req.body.reason.trim();
+    if (reason.length < 3) throw new ApiError(400, 'INVALID_REQUEST', 'ใส่เหตุผลอย่างน้อย 3 ตัวอักษร');
+    return reason;
+  };
+  const drawDetail = async (slug, date) => {
+    const d = await repos.draws.get(slug, date);
+    if (!d) return null;
+    const { items } = await repos.draws.revisions({ slug, date, page: 1, limit: 100 });
+    return { ...drawDetailJson(d), slug, revisions: items.map(revisionToJson) };
+  };
+
+  route('GET', '/corrections', {
+    ...authed(),
+    schema: { querystring: { ...pageQuery(100, 50), properties: { ...pageQuery(100, 50).properties, slug: { type: 'string', pattern: SLUG_RE.source } } } },
+  }, async (req) => {
+    const { page, limit, slug } = req.query;
+    const { items, total } = await repos.draws.revisions({ slug, page, limit });
+    return { ok: true, data: items.map(revisionToJson), meta: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+  });
+
+  route('GET', '/conflicts', authed(), async () => ({ ok: true, data: (await repos.draws.conflictsList()).map(conflictToJson) }));
+
+  route('GET', '/draws/:slug/:date', { ...authed(), schema: { params: drawParams } }, async (req) => {
+    if (!isValidDateString(req.params.date)) throw new ApiError(400, 'INVALID_REQUEST', 'วันที่ไม่ถูกต้อง (YYYY-MM-DD)');
+    const detail = await drawDetail(req.params.slug, req.params.date);
+    if (!detail) throw new ApiError(404, 'not_found', 'ไม่พบผลงวดนี้');
+    return { ok: true, data: detail };
+  });
+
+  // set the right numbers and lock them: the scraper never overwrites a locked draw
+  route('POST', '/draws/:slug/:date/override', {
+    ...authed(admin),
+    schema: {
+      params: drawParams,
+      body: body({ top: { type: 'string', pattern: '^\\d{1,16}$' }, bottom: { type: 'string', pattern: '^\\d{1,8}$' }, reason: reasonField }, ['top', 'bottom', 'reason']),
+    },
+  }, async (req) => {
+    const { slug, date } = req.params;
+    validDrawDate(date);
+    const reason = reasonOf(req);
+    if (!(await repos.lotteries.get(slug))) throw new ApiError(404, 'not_found', 'ไม่พบหวยนี้');
+    const r = await repos.draws.override(slug, date, { top: req.body.top, bottom: req.body.bottom, reason, actor: actor(req), now: now() });
+    await repos.audit.record({
+      actor: actor(req), action: r.changed ? 'draw.override' : 'draw.lock', target: `${slug} ${date}`,
+      details: { from: r.from, to: r.to, reason }, ip: req.ip,
+    });
+    return { ok: true, data: await drawDetail(slug, date) };
+  });
+
+  // follow the source again (its current value is applied at once)
+  route('POST', '/draws/:slug/:date/unlock', {
+    ...authed(admin),
+    schema: { params: drawParams, body: body({ reason: reasonField }, ['reason']) },
+  }, async (req) => {
+    const { slug, date } = req.params;
+    if (!isValidDateString(date)) throw new ApiError(400, 'INVALID_REQUEST', 'วันที่ไม่ถูกต้อง (YYYY-MM-DD)');
+    const reason = reasonOf(req);
+    const r = await repos.draws.unlock(slug, date, { reason, actor: actor(req), now: now() });
+    if (!r) throw new ApiError(409, 'not_locked', 'ผลงวดนี้ไม่ได้ล็อกอยู่');
+    await repos.audit.record({ actor: actor(req), action: 'draw.unlock', target: `${slug} ${date}`, details: { from: r.from, to: r.to, reason }, ip: req.ip });
+    return { ok: true, data: await drawDetail(slug, date) };
   });
 
   route('GET', '/jobs', authed(), async () => {
-    const [jobs, counts] = await Promise.all([repos.jobStatus.all(), repos.lotteries.counts()]);
+    const [jobs, counts, lease] = await Promise.all([repos.jobStatus.all(), repos.lotteries.counts(), repos.leases.get(SCRAPER_LEASE)]);
     return {
       ok: true,
       data: {
         jobs,
         counts,
+        // which worker fetches from the source and what it is doing (published by its heartbeat)
+        scraper: lease
+          ? { holder: lease.holder, active: new Date(lease.expiresAt) > now(), expiresAt: lease.expiresAt, updatedAt: lease.updatedAt, ...lease.state }
+          : null,
         source: {
           baseUrl: config.scraper.baseUrl,
           pollIntervalSec: config.scraper.pollIntervalMs / 1000,
+          idlePollIntervalSec: config.scraper.idlePollIntervalMs / 1000,
           historyIntervalHours: config.scraper.historyIntervalMs / 3_600_000,
           minDelayMs: config.scraper.minDelayMs,
+          staleAfterSec: config.scraper.staleAfterSec,
         },
       },
     };

@@ -11,6 +11,7 @@ import { createRepos } from '../db/index.js';
 import { createFetcher } from '../source/fetcher.js';
 import { createPollLatest } from '../jobs/poll-latest.js';
 import { createSyncHistory } from '../jobs/sync-history.js';
+import { SCRAPER_LEASE, publishedPause } from '../db/leases-repo.js';
 import { runCli, UsageError } from './run.js';
 
 const USAGE = `Usage:
@@ -38,6 +39,15 @@ await runCli(
       await runMigrations(pool);
       const repos = createRepos(pool);
       const fetcher = createFetcher({ ...config.scraper, log });
+      const pause = await publishedPause(repos.leases);
+      if (pause && pause.coolingDownUntil > Date.now()) {
+        console.log(`The source asked us to pause (${pause.reason}, HTTP ${pause.status}) until ${new Date(pause.coolingDownUntil).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' })}. Try again after that.`);
+        return 1;
+      }
+      const worker = await repos.leases.get(SCRAPER_LEASE);
+      if (worker && new Date(worker.expiresAt) > new Date()) {
+        console.log(`Note: a server (${worker.holder}) is also fetching from the source; both stay polite, but this doubles the requests while it runs.`);
+      }
 
       const poll = await createPollLatest({ fetcher, repos, log })();
       console.log(`Lottery list synced; today's results: ${poll.draws} (new ${poll.inserted}, changed ${poll.updated}).`);

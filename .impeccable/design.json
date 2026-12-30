@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-30T09:37:00.460Z",
+  "generatedAt": "2026-12-30T11:11:47Z",
   "title": "Design System: zeroLotto console",
   "extensions": {
     "colorMeta": {
@@ -288,6 +288,126 @@
           "oklch(0.84 0.056 255)",
           "oklch(0.95 0.022 255)"
         ]
+      },
+      "type-official": {
+        "role": "category",
+        "displayName": "Official Blue",
+        "canonical": "#2a78d6",
+        "tonalRamp": [
+          "oklch(0.15 0.056 259)",
+          "oklch(0.26 0.096 259)",
+          "oklch(0.37 0.136 259)",
+          "oklch(0.48 0.160 259)",
+          "oklch(0.6 0.144 259)",
+          "oklch(0.72 0.099 259)",
+          "oklch(0.84 0.056 259)",
+          "oklch(0.95 0.022 259)"
+        ]
+      },
+      "type-stock": {
+        "role": "category",
+        "displayName": "Stock Orange",
+        "canonical": "#eb6834",
+        "tonalRamp": [
+          "oklch(0.15 0.056 40)",
+          "oklch(0.26 0.096 40)",
+          "oklch(0.37 0.136 40)",
+          "oklch(0.48 0.160 40)",
+          "oklch(0.6 0.144 40)",
+          "oklch(0.72 0.099 40)",
+          "oklch(0.84 0.056 40)",
+          "oklch(0.95 0.022 40)"
+        ]
+      },
+      "type-vip": {
+        "role": "category",
+        "displayName": "VIP Aqua",
+        "canonical": "#1baf7a",
+        "tonalRamp": [
+          "oklch(0.15 0.056 160)",
+          "oklch(0.26 0.096 160)",
+          "oklch(0.37 0.136 160)",
+          "oklch(0.48 0.160 160)",
+          "oklch(0.6 0.144 160)",
+          "oklch(0.72 0.099 160)",
+          "oklch(0.84 0.056 160)",
+          "oklch(0.95 0.022 160)"
+        ]
+      },
+      "type-special": {
+        "role": "category",
+        "displayName": "Special Green",
+        "canonical": "#008300",
+        "tonalRamp": [
+          "oklch(0.15 0.056 142)",
+          "oklch(0.26 0.096 142)",
+          "oklch(0.37 0.136 142)",
+          "oklch(0.48 0.160 142)",
+          "oklch(0.6 0.144 142)",
+          "oklch(0.72 0.099 142)",
+          "oklch(0.84 0.056 142)",
+          "oklch(0.95 0.022 142)"
+        ]
+      },
+      "type-visa": {
+        "role": "category",
+        "displayName": "Visa Magenta",
+        "canonical": "#e87ba4",
+        "tonalRamp": [
+          "oklch(0.15 0.056 355)",
+          "oklch(0.26 0.096 355)",
+          "oklch(0.37 0.136 355)",
+          "oklch(0.48 0.160 355)",
+          "oklch(0.6 0.144 355)",
+          "oklch(0.72 0.099 355)",
+          "oklch(0.84 0.056 355)",
+          "oklch(0.95 0.022 355)"
+        ]
+      },
+      "type-laos": {
+        "role": "category",
+        "displayName": "Laos Yellow",
+        "canonical": "#eda100",
+        "tonalRamp": [
+          "oklch(0.15 0.056 75)",
+          "oklch(0.26 0.096 75)",
+          "oklch(0.37 0.136 75)",
+          "oklch(0.48 0.160 75)",
+          "oklch(0.6 0.144 75)",
+          "oklch(0.72 0.099 75)",
+          "oklch(0.84 0.056 75)",
+          "oklch(0.95 0.022 75)"
+        ]
+      },
+      "type-hanoi": {
+        "role": "category",
+        "displayName": "Hanoi Red",
+        "canonical": "#e34948",
+        "tonalRamp": [
+          "oklch(0.15 0.056 25)",
+          "oklch(0.26 0.096 25)",
+          "oklch(0.37 0.136 25)",
+          "oklch(0.48 0.160 25)",
+          "oklch(0.6 0.144 25)",
+          "oklch(0.72 0.099 25)",
+          "oklch(0.84 0.056 25)",
+          "oklch(0.95 0.022 25)"
+        ]
+      },
+      "type-other": {
+        "role": "category",
+        "displayName": "Other Gray",
+        "canonical": "oklch(0.62 0.012 293)",
+        "tonalRamp": [
+          "oklch(0.15 0.004 293)",
+          "oklch(0.26 0.007 293)",
+          "oklch(0.37 0.010 293)",
+          "oklch(0.48 0.012 293)",
+          "oklch(0.6 0.011 293)",
+          "oklch(0.72 0.007 293)",
+          "oklch(0.84 0.004 293)",
+          "oklch(0.95 0.002 293)"
+        ]
       }
     },
     "typographyMeta": {
@@ -441,6 +561,46 @@
       "description": "Signature: lottery name left, captioned tabular numerals right.",
       "html": "<div class=\"ds-res\"><div class=\"ds-res-name\"><a href=\"#\">ลาว VIP</a><span>ออกผล 21:30 น.</span></div><div class=\"ds-nums\"><div class=\"ds-n ds-main\"><span>ผลรางวัล</span><b>83120</b></div><div class=\"ds-n\"><span>3 ตัวบน</span><b>120</b></div><div class=\"ds-n\"><span>2 ตัวล่าง</span><b>31</b></div></div></div>",
       "css": ".ds-res{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 14px;align-items:center;padding:11px 18px;border-bottom:1px solid oklch(0.905 0.006 293);background:oklch(1 0 0);font:400 15px system-ui,-apple-system,\"Segoe UI\",\"Noto Sans Thai\",\"Sukhumvit Set\",\"Leelawadee UI\",Roboto,sans-serif;width:420px}.ds-res-name{display:grid;gap:1px}.ds-res-name a{color:oklch(0.23 0.012 293);font-weight:650;text-decoration:none}.ds-res-name a:hover{color:oklch(0.441 0.227 293);text-decoration:underline}.ds-res-name a:focus-visible{outline:2px solid oklch(0.55 0.16 255);outline-offset:2px}.ds-res-name span{font-size:12.5px;color:oklch(0.43 0.012 293)}.ds-nums{display:flex;gap:18px;align-items:flex-end}.ds-n{display:grid;justify-items:end}.ds-n span{font-size:11.5px;color:oklch(0.43 0.012 293)}.ds-n b{font-size:16px;letter-spacing:.04em;font-variant-numeric:tabular-nums}.ds-main b{font-size:21px;letter-spacing:.06em}"
+    },
+    {
+      "name": "Type Tag",
+      "kind": "chip",
+      "refersTo": "type-official",
+      "description": "Lottery type: square category swatch + ink label (also inside filter chips).",
+      "html": "<span class=\"ds-ttag\"><i style=\"--t:#2a78d6\"></i>หวยทางการ</span> <span class=\"ds-ttag\"><i style=\"--t:#e34948\"></i>หวยฮานอย</span>",
+      "css": ".ds-ttag{display:inline-flex;align-items:center;gap:7px;font:400 14px system-ui,\"Noto Sans Thai\",sans-serif;color:oklch(0.23 0.012 293)}.ds-ttag i{width:10px;height:10px;border-radius:3px;background:var(--t)}.ds-ttag:hover{text-decoration:underline}"
+    },
+    {
+      "name": "Flag Row",
+      "kind": "custom",
+      "refersTo": "type-official",
+      "description": "Country flag before a lottery name; meta indented under the name.",
+      "html": "<div class=\"ds-flagrow\"><a href=\"#\"><svg viewBox=\"0 0 640 480\" width=\"20\" height=\"15\"><path fill=\"#a51931\" d=\"M0 0h640v480H0z\"/><path fill=\"#f4f5f8\" d=\"M0 81.9h640v316.2H0z\"/><path fill=\"#2d2a4a\" d=\"M0 163.8h640v152.4H0z\"/></svg>รัฐบาลไทย</a><span>ออกผล 16:00 น.</span></div>",
+      "css": ".ds-flagrow{display:grid;gap:1px;font:400 15px system-ui,\"Noto Sans Thai\",sans-serif}.ds-flagrow a{display:inline-flex;align-items:center;gap:8px;color:oklch(0.23 0.012 293);font-weight:650;text-decoration:none}.ds-flagrow a:hover{color:oklch(0.441 0.227 293);text-decoration:underline}.ds-flagrow a:focus-visible{outline:2px solid oklch(0.55 0.16 255);outline-offset:2px}.ds-flagrow svg{border-radius:2px;outline:1px solid oklch(0.23 0.012 293 / .14);outline-offset:-1px}.ds-flagrow span{padding-left:28px;font-size:12.5px;color:oklch(0.43 0.012 293)}"
+    },
+    {
+      "name": "Change Line",
+      "kind": "custom",
+      "refersTo": "ink-2",
+      "description": "A corrected result: old value struck through, arrow, new value bold; who/why underneath.",
+      "html": "<div class=\"ds-chg\"><span><s>605213 · ล่าง 01</s><svg viewBox=\"0 0 24 24\" width=\"15\" height=\"15\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"><path d=\"M5 12h14M13 6l6 6-6 6\"/></svg><b>605203 · ล่าง 01</b></span><small>แก้และล็อกโดยทีม · เหตุผล: ตรวจกับประกาศกองสลากแล้ว</small></div>",
+      "css": ".ds-chg{display:grid;gap:3px;font:400 15px system-ui,\"Noto Sans Thai\",sans-serif;color:oklch(0.23 0.012 293)}.ds-chg span{display:inline-flex;align-items:center;gap:8px;font-variant-numeric:tabular-nums}.ds-chg s{color:oklch(0.43 0.012 293)}.ds-chg svg{color:oklch(0.43 0.012 293)}.ds-chg small{font-size:12.5px;color:oklch(0.43 0.012 293)}"
+    },
+    {
+      "name": "Conflict Callout",
+      "kind": "custom",
+      "refersTo": "err",
+      "description": "Locked results that disagree with the source: full Err tint, count, what the API serves, one line per draw.",
+      "html": "<div class=\"ds-conflict\"><strong>ผลที่ล็อกไว้ไม่ตรงกับเว็บต้นทาง 1 งวด</strong><span>API ยังส่งค่าที่ทีมล็อกไว้ ตรวจแล้วเลือก: คงไว้ หรือปลดล็อก</span><div><a href=\"#\">รัฐบาลไทย · 16 ธ.ค. 2569</a><em>ล็อกไว้ <b>605203 · ล่าง 01</b> · ต้นทาง <b>605213 · ล่าง 01</b></em></div></div>",
+      "css": ".ds-conflict{display:grid;gap:6px;padding:12px 14px;border-radius:8px;background:oklch(0.958 0.025 25);color:oklch(0.48 0.18 27);font:400 14px system-ui,\"Noto Sans Thai\",sans-serif}.ds-conflict div{display:flex;flex-wrap:wrap;gap:6px 16px;padding-top:10px;border-top:1px solid color-mix(in oklab,oklch(0.48 0.18 27) 18%,transparent)}.ds-conflict a{color:inherit;font-weight:600}.ds-conflict a:focus-visible{outline:2px solid oklch(0.55 0.16 255);outline-offset:2px}.ds-conflict em{font-style:normal;color:oklch(0.23 0.012 293)}"
+    },
+    {
+      "name": "Recovery Codes",
+      "kind": "custom",
+      "refersTo": "surface-2",
+      "description": "Ten one-time 2FA recovery codes, numbered, two columns, mono on a Tint box.",
+      "html": "<ol class=\"ds-codes\"><li><code>WU9P-VXWT</code></li><li><code>CARC-AZ7N</code></li><li><code>WKFS-M4S5</code></li><li><code>9FEC-J4CL</code></li></ol>",
+      "css": ".ds-codes{list-style:none;margin:0;padding:14px 16px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 22px;background:oklch(0.958 0.005 293);border:1px solid oklch(0.905 0.006 293);border-radius:8px;counter-reset:c}.ds-codes li{display:flex;gap:10px;align-items:baseline;counter-increment:c}.ds-codes li::before{content:counter(c);min-width:1.6em;text-align:right;font-size:12px;color:oklch(0.43 0.012 293)}.ds-codes code{font:600 16px/1.4 ui-monospace,Menlo,monospace;letter-spacing:.06em}"
     }
   ],
   "narrative": {
@@ -449,7 +609,7 @@
     "keyCharacteristics": [
       "One sans family (system stack with Thai fallbacks) for everything. Mono is used only for keys, slugs, codes and IPs.",
       "Numbers first: prize numbers are set at 21px (44px for the newest draw) in bold tabular figures with open tracking.",
-      "Restrained color: neutrals tinted 293°, one accent, and four state hues that always appear with a word.",
+      "Color with jobs: neutrals tinted 293°, one action accent, four state hues that always appear with a word, an eight-slot categorical palette that marks lottery types, and real country flags.",
       "Flat surfaces separated by hairlines. Only floating layers (menus, dialogs) cast a soft shadow.",
       "Thai copy with English only for technical terms (API key, slug, origin)."
     ],
@@ -457,6 +617,11 @@
       {
         "name": "The One Accent Rule",
         "body": "Zero Purple marks only an action or the current place. It never colors data, numbers or decoration.",
+        "section": "colors"
+      },
+      {
+        "name": "The Swatch Not Text Rule",
+        "body": "A lottery type is identified by its square swatch next to an ink label. Type colors never color text or numbers, and the square shape keeps them from reading as the round status dots.",
         "section": "colors"
       },
       {
@@ -477,6 +642,8 @@
       "**Do** reserve Zero Purple (oklch(0.441 0.227 293)) for the primary action and the current navigation item.",
       "**Do** show one-time secrets (API keys, temporary passwords) once, in the reveal dialog, with a copy button.",
       "**Do** let wide tables scroll horizontally on phones and hide minor columns with `.hide-sm`.",
+      "**Do** give lottery types their category swatch and tinted group band, mixed `in oklab`.",
+      "**Do** show the country flag image before a lottery's name wherever the name appears.",
       "**Do** honor `prefers-reduced-motion` (all animation off) and keep the 2px focus ring visible."
     ],
     "donts": [
@@ -485,12 +652,14 @@
       "**Don't** use `overflow-wrap: anywhere` in table cells: it lets Thai names break per character on phones.",
       "**Don't** use emoji or text glyphs as icons. Use the 24×24, 2px-stroke line icons in `ui.js`.",
       "**Don't** add inline scripts or styles (the strict CSP forbids them) or external fonts or CDNs.",
+      "**Don't** use emoji flags (they render as letters on Windows) or color text with a type color.",
+      "**Don't** give a lottery type a violet or purple swatch. Purple belongs to actions.",
       "**Don't** invent a zeroLotto logo image. The text wordmark stands in until a real one exists."
     ]
   },
   "designMdFingerprint": {
     "algorithm": "sha256",
     "normalization": "lf-v1",
-    "digest": "077717c1a8d09136333ca5590ac04e2059fb585c6473237ec7341d4583b52db7"
+    "digest": "96c217344557ea6ed6a5f53511efda81be9d3e056b1eb66cea55cf960a9b2fbd"
   }
 }

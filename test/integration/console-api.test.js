@@ -14,7 +14,7 @@ const PASSWORD = 'Correct-pass-123';
 
 /** The whole app (public API + console) over one rolled-back connection. */
 async function consoleApp(conn, env = {}) {
-  const config = loadConfig({ ...process.env, CONSOLE_SECRET: SECRET, LOG_LEVEL: 'silent', ...env });
+  const config = loadConfig({ ...process.env, CONSOLE_SECRET: SECRET, LOG_LEVEL: 'silent', REQUIRE_ADMIN_2FA: 'false', ...env });
   const repos = createRepos(conn);
   const auth = createAuth({ db: conn, vault: createVault(SECRET), audit: repos.audit, settings: config.console });
   const app = await buildApp({ config, repos, auth, logger: false });
@@ -240,6 +240,183 @@ describe('console API', { skip: skipIfNoDb }, () => {
       for (let i = 0; i < 11; i++) last = await c.req('POST', '/login', { email: 'zz-throttle@example.com', password: 'x' });
       assert.equal(last.statusCode, 429);
       assert.equal(last.json().error.code, 'RATE_LIMITED');
+      await app.close();
+    });
+  });
+});
+
+describe('console API: scraper status', { skip: skipIfNoDb }, () => {
+  let pool;
+  before(async () => {
+    pool = createTestPool();
+    await runMigrations(pool);
+  });
+  after(async () => pool?.end());
+
+  test('the scraper page shows which worker fetches and what it is doing', async () => {
+    await withRollback(pool, async (conn) => {
+      const { app, auth, repos } = await consoleApp(conn);
+      await readyUser(auth);
+      await conn.query("DELETE FROM worker_leases WHERE name = 'scraper'"); // rolled back: hides a real worker's row
+      const state = { poll: { mode: 'due', due: 3, nextAt: null }, history: { nextAt: null }, source: { coolingDownUntil: null, reason: null, status: null } };
+      await repos.leases.acquire('scraper', 'zz-host:1:abc', { ttlMs: 180000, now: new Date(), state });
+      const c = client(app);
+      await c.login('zz-admin@example.com', PASSWORD);
+      const data = (await c.req('GET', '/jobs')).json().data;
+      assert.equal(data.scraper.holder, 'zz-host:1:abc');
+      assert.equal(data.scraper.active, true);
+      assert.deepEqual(data.scraper.poll, state.poll);
+      assert.equal(data.source.idlePollIntervalSec, 300);
+      assert.equal(data.source.historyIntervalHours, 1);
+      assert.equal(data.source.staleAfterSec, 750);
+      await app.close();
+    });
+  });
+});
+
+describe('console API: result corrections', { skip: skipIfNoDb }, () => {
+  let pool;
+  before(async () => {
+    pool = createTestPool();
+    await runMigrations(pool);
+  });
+  after(async () => pool?.end());
+
+  const seed = async (repos) => {
+    await repos.lotteries.upsertMany([{ slug: 'zz-test-k', sourceId: null, code: null, nameTh: 'ทดสอบแก้ผล', type: 'zztest', flag: 'thailand', drawTime: '16:00', sourceUrl: null, isActive: true, sortOrder: 900 }]);
+    await repos.draws.upsertMany([{ slug: 'zz-test-k', drawDate: '2026-12-30', drawTime: '16:00', topNumber: '999999', bottomNumber: '11', sourceId: null, sourceUpdatedAt: null, nameTh: 'ทดสอบแก้ผล', type: 'zztest', flag: 'thailand' }]);
+  };
+
+  test('an admin overrides a wrong result with a reason; it is locked, logged and served', async () => {
+    await withRollback(pool, async (conn) => {
+      const { app, auth, repos } = await consoleApp(conn);
+      await seed(repos);
+      await readyUser(auth);
+      const c = client(app);
+      await c.login('zz-admin@example.com', PASSWORD);
+      const res = await c.req('POST', '/draws/zz-test-k/2026-12-30/override', { top: '605203', bottom: '01', reason: 'ตรวจกับประกาศทางการแล้ว' });
+      assert.equal(res.statusCode, 200);
+      const d = (await c.req('GET', '/draws/zz-test-k/2026-12-30')).json().data;
+      assert.deepEqual([d.number, d.bottom2, d.locked, d.revision, d.sourceTop], ['605203', '01', true, 2, '999999']);
+      assert.deepEqual(d.revisions.map((r) => [r.origin, r.oldTop, r.newTop]), [['manual', '999999', '605203']]);
+      const conflicts = (await c.req('GET', '/conflicts')).json().data.filter((x) => x.slug === 'zz-test-k');
+      assert.equal(conflicts.length, 1);
+      const ov = (await c.req('GET', '/overview')).json().data;
+      assert.ok(ov.corrections.some((x) => x.slug === 'zz-test-k'));
+      assert.ok(ov.conflicts.some((x) => x.slug === 'zz-test-k'));
+      const audit = (await c.req('GET', '/audit?limit=10')).json().data.map((r) => r.action);
+      assert.ok(audit.includes('draw.override'));
+      const list = (await c.req('GET', '/corrections?limit=10')).json().data;
+      assert.equal(list[0].slug, 'zz-test-k');
+      await app.close();
+    });
+  });
+
+  test('unlock returns the draw to the source value', async () => {
+    await withRollback(pool, async (conn) => {
+      const { app, auth, repos } = await consoleApp(conn);
+      await seed(repos);
+      await readyUser(auth);
+      const c = client(app);
+      await c.login('zz-admin@example.com', PASSWORD);
+      await c.req('POST', '/draws/zz-test-k/2026-12-30/override', { top: '605203', bottom: '01', reason: 'ทดสอบล็อก' });
+      const res = await c.req('POST', '/draws/zz-test-k/2026-12-30/unlock', { reason: 'ต้นทางแก้ถูกแล้ว' });
+      assert.equal(res.statusCode, 200);
+      const d = (await c.req('GET', '/draws/zz-test-k/2026-12-30')).json().data;
+      assert.deepEqual([d.number, d.locked], ['999999', false]);
+      assert.equal((await c.req('POST', '/draws/zz-test-k/2026-12-30/unlock', { reason: 'ซ้ำ' })).statusCode, 409);
+      await app.close();
+    });
+  });
+
+  test('viewers cannot change results; bad input is refused', async () => {
+    await withRollback(pool, async (conn) => {
+      const { app, auth, repos } = await consoleApp(conn);
+      await seed(repos);
+      await readyUser(auth);
+      await readyUser(auth, { email: 'zz-viewer@example.com', role: 'viewer' });
+      const v = client(app);
+      await v.login('zz-viewer@example.com', PASSWORD);
+      assert.equal((await v.req('POST', '/draws/zz-test-k/2026-12-30/override', { top: '1', bottom: '2', reason: 'ไม่มีสิทธิ์' })).statusCode, 403);
+      assert.equal((await v.req('GET', '/draws/zz-test-k/2026-12-30')).statusCode, 200, 'viewers can look');
+      const a = client(app);
+      await a.login('zz-admin@example.com', PASSWORD);
+      assert.equal((await a.req('POST', '/draws/zz-test-k/2026-12-30/override', { top: 'abc', bottom: '01', reason: 'ทดสอบ' })).statusCode, 400);
+      assert.equal((await a.req('POST', '/draws/zz-test-k/2026-12-30/override', { top: '123', bottom: '01', reason: 'x' })).statusCode, 400, 'a reason is required');
+      assert.equal((await a.req('POST', '/draws/zz-test-k/2026-02-30/override', { top: '123', bottom: '01', reason: 'วันที่ผิด' })).statusCode, 400);
+      assert.equal((await a.req('POST', '/draws/zz-nope/2026-12-30/override', { top: '123', bottom: '01', reason: 'ไม่มีหวยนี้' })).statusCode, 404);
+      assert.equal((await a.req('POST', '/draws/zz-test-k/2099-01-01/override', { top: '123', bottom: '01', reason: 'ยังไม่ถึงวัน' })).statusCode, 400, 'no results for future dates');
+      assert.equal((await a.req('POST', '/draws/zz-test-k/2026-12-30/override', { top: '123', bottom: '01', reason: '     ' })).statusCode, 400, 'a blank reason is not a reason');
+      assert.equal((await a.req('GET', '/draws/zz-test-k/2026-12-29')).statusCode, 404);
+      await app.close();
+    });
+  });
+});
+
+describe('console API: required 2FA and recovery codes', { skip: skipIfNoDb }, () => {
+  let pool;
+  before(async () => {
+    pool = createTestPool();
+    await runMigrations(pool);
+  });
+  after(async () => pool?.end());
+
+  const nowCode = (secret) => totpAt(secret, Math.floor(Date.now() / 30000));
+
+  test('an admin without 2FA can only reach the setup until it is on; viewers are not forced', async () => {
+    await withRollback(pool, async (conn) => {
+      const { app, auth } = await consoleApp(conn, { REQUIRE_ADMIN_2FA: 'true' });
+      await readyUser(auth);
+      await readyUser(auth, { email: 'zz-viewer@example.com', role: 'viewer' });
+      const c = client(app);
+      await c.login('zz-admin@example.com', PASSWORD);
+      const me = (await c.req('GET', '/me')).json().data;
+      assert.deepEqual([me.user.mfaEnforced, me.user.totpEnabled, me.recoveryCodesLeft], [true, false, 0]);
+      const blocked = await c.req('GET', '/overview');
+      assert.equal(blocked.statusCode, 403);
+      assert.equal(blocked.json().error.code, 'mfa_setup_required');
+      const setup = await c.req('POST', '/me/totp/setup');
+      assert.equal(setup.statusCode, 200);
+      const enabled = await c.req('POST', '/me/totp/enable', { code: nowCode(setup.json().data.secret) });
+      assert.equal(enabled.statusCode, 200);
+      assert.equal(enabled.json().data.recoveryCodes.length, 10);
+      assert.equal((await c.req('GET', '/overview')).statusCode, 200);
+
+      const v = client(app);
+      await v.login('zz-viewer@example.com', PASSWORD);
+      assert.equal((await v.req('GET', '/overview')).statusCode, 200);
+      assert.equal((await v.req('GET', '/me')).json().data.user.mfaEnforced, false);
+      await app.close();
+    });
+  });
+
+  test('a recovery code works once at the 2FA step; new codes need the password; admins cannot turn 2FA off', async () => {
+    await withRollback(pool, async (conn) => {
+      const { app, auth } = await consoleApp(conn, { REQUIRE_ADMIN_2FA: 'true' });
+      await readyUser(auth);
+      const c = client(app);
+      await c.login('zz-admin@example.com', PASSWORD);
+      const { secret } = (await c.req('POST', '/me/totp/setup')).json().data;
+      const { recoveryCodes } = (await c.req('POST', '/me/totp/enable', { code: nowCode(secret) })).json().data;
+      await c.req('POST', '/logout');
+
+      const r = client(app);
+      assert.equal((await r.login('zz-admin@example.com', PASSWORD)).json().data.mfaRequired, true);
+      assert.equal((await r.req('POST', '/login/totp', { code: recoveryCodes[0] })).statusCode, 200);
+      const me = (await r.req('GET', '/me')).json().data;
+      r.csrf = me.csrf;
+      assert.equal(me.recoveryCodesLeft, 9);
+      assert.equal((await r.req('POST', '/me/recovery-codes', { password: 'wrong-pass-9' })).statusCode, 400);
+      const fresh = await r.req('POST', '/me/recovery-codes', { password: PASSWORD });
+      assert.equal(fresh.statusCode, 200);
+      assert.equal(fresh.json().data.recoveryCodes.length, 10);
+      const off = await r.req('POST', '/me/totp/disable', { password: PASSWORD });
+      assert.equal(off.statusCode, 409);
+      assert.equal(off.json().error.code, 'mfa_required');
+
+      const again = client(app);
+      await again.login('zz-admin@example.com', PASSWORD);
+      assert.equal((await again.req('POST', '/login/totp', { code: recoveryCodes[0] })).statusCode, 401, 'a used code is refused');
       await app.close();
     });
   });

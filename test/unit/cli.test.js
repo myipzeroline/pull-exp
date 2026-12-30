@@ -66,3 +66,11 @@ test('migrate: missing database settings are explained without a stack trace', (
   assert.match(output, /DB_HOST is required/);
   assert.ok(!hasStackTrace(output), output);
 });
+
+test('admin: reset-2fa without --email is rejected before touching the database', () => {
+  const { status, output } = runCli('src/cli/admin.js', ['reset-2fa']);
+  assert.equal(status, 1);
+  assert.match(output, /--email is required/);
+  assert.match(output, /npm run admin -- reset-2fa --email/);
+  assert.ok(!hasStackTrace(output), output);
+});

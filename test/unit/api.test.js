@@ -133,9 +133,21 @@ describe('API keys', () => {
       top3: '203',
       top2: '03',
       bottom2: '01',
+      revision: 1,
+      correctedAt: null,
       updatedAt: '2026-12-29T21:40:30.032Z',
     });
     assert.equal(body.meta.count, 3);
+  });
+
+  test('a result the source corrected says so (revision and correctedAt)', async () => {
+    const repos = fakeRepos();
+    const original = repos.draws.latestPerLottery;
+    repos.draws.latestPerLottery = async (o) => (await original(o)).map((r) => (r.slug === 'dji'
+      ? { ...r, topNumber: '595', revision: 2, correctedAt: new Date('2026-12-30T05:00:00.000Z') } : r));
+    const { app } = await makeApp({ repos });
+    const dji = (await get(app, '/v1/results/latest', key())).json().data.find((r) => r.slug === 'dji');
+    assert.deepEqual([dji.number, dji.revision, dji.correctedAt], ['595', 2, '2026-12-30T05:00:00.000Z']);
   });
 
   test('an unknown key is rejected with INVALID_API_KEY', async () => {
@@ -279,7 +291,7 @@ describe('results and lotteries', () => {
     assert.equal(res.statusCode, 200);
     assert.equal(res.json().data.slug, 'goverment');
     assert.deepEqual(res.json().data.latest, {
-      drawDate: '2026-12-17', drawTime: '16:00', number: '605203', top3: '203', top2: '03', bottom2: '01', updatedAt: '2026-12-29T21:40:30.032Z',
+      drawDate: '2026-12-17', drawTime: '16:00', number: '605203', top3: '203', top2: '03', bottom2: '01', revision: 1, correctedAt: null, updatedAt: '2026-12-29T21:40:30.032Z',
     });
   });
 
@@ -348,8 +360,14 @@ describe('failures and health', () => {
     assert.equal(res.json().data.status, 'down');
   });
 
-  test('health is degraded when the last successful poll is older than 5 minutes', async () => {
-    const stale = [{ job: 'poll-latest', lastSuccessAt: new Date(NOW.getTime() - 6 * 60000), lastErrorAt: NOW, lastError: 'HTTP 503', lastStats: null }];
+  test('health stays ok through a quiet gap between draws (6 min since the last poll)', async () => {
+    const quiet = [{ job: 'poll-latest', lastSuccessAt: new Date(NOW.getTime() - 6 * 60000), lastErrorAt: null, lastError: null, lastStats: null }];
+    const { app } = await makeApp({ repos: fakeRepos({ jobs: quiet }) });
+    assert.equal((await get(app, '/v1/health')).json().data.status, 'ok');
+  });
+
+  test('health is degraded when the last successful poll is older than the longest planned gap (13 min)', async () => {
+    const stale = [{ job: 'poll-latest', lastSuccessAt: new Date(NOW.getTime() - 13 * 60000), lastErrorAt: NOW, lastError: 'HTTP 503', lastStats: null }];
     const { app } = await makeApp({ repos: fakeRepos({ jobs: stale }) });
     const res = await get(app, '/v1/health');
     assert.equal(res.statusCode, 200);

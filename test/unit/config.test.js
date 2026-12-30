@@ -20,7 +20,9 @@ test('applies documented defaults when only DB vars are set', () => {
   assert.equal(c.scraper.timeoutMs, 15000);
   assert.equal(c.scraper.retries, 3);
   assert.equal(c.scraper.pollIntervalMs, 60000);
-  assert.equal(c.scraper.historyIntervalMs, 21600000);
+  assert.equal(c.scraper.idlePollIntervalMs, 300000);
+  assert.equal(c.scraper.historyIntervalMs, 3600000);
+  assert.equal(c.scraper.staleAfterSec, 750, 'health tolerates the longest idle gap (5 min × 1.5) + 5 min');
   assert.ok(Object.isFrozen(c) && Object.isFrozen(c.db));
 });
 
@@ -49,6 +51,8 @@ test('parses booleans and keeps the password byte-for-byte', () => {
 
 test('refuses impolite scraping settings below the floors', () => {
   assert.throws(() => loadConfig({ ...DB_ENV, POLL_INTERVAL_SEC: '5' }), /POLL_INTERVAL_SEC/);
+  assert.throws(() => loadConfig({ ...DB_ENV, POLL_INTERVAL_SEC: '30' }), /POLL_INTERVAL_SEC/, 'the source caches /result for 60 s');
+  assert.throws(() => loadConfig({ ...DB_ENV, POLL_IDLE_MINUTES: '1' }), /POLL_IDLE_MINUTES/);
   assert.throws(() => loadConfig({ ...DB_ENV, SCRAPER_MIN_DELAY_MS: '100' }), /SCRAPER_MIN_DELAY_MS/);
 });
 
@@ -56,7 +60,8 @@ test('the console is off until CONSOLE_SECRET is set, then uses safe defaults', 
   assert.equal(loadConfig({ ...DB_ENV }).console.enabled, false);
   const secret = Buffer.alloc(32, 7).toString('base64');
   const c = loadConfig({ ...DB_ENV, CONSOLE_SECRET: secret });
-  assert.deepEqual(c.console, { enabled: true, secret, sessionIdleMin: 60, sessionMaxHours: 12, cookieSecure: false });
+  assert.deepEqual(c.console, { enabled: true, secret, sessionIdleMin: 60, sessionMaxHours: 12, cookieSecure: false, requireAdmin2fa: true });
+  assert.equal(loadConfig({ ...DB_ENV, CONSOLE_SECRET: secret, REQUIRE_ADMIN_2FA: 'false' }).console.requireAdmin2fa, false);
   assert.equal(loadConfig({ ...DB_ENV, CONSOLE_SECRET: secret, NODE_ENV: 'production' }).console.cookieSecure, true);
   assert.equal(loadConfig({ ...DB_ENV, CONSOLE_SECRET: secret, NODE_ENV: 'production', COOKIE_SECURE: 'false' }).console.cookieSecure, false);
 });

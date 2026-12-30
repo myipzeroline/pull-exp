@@ -11,12 +11,15 @@ const vault = createVault(randomBytes(32).toString('base64'));
 const START = new Date('2026-12-30T08:00:00.000Z');
 
 /** Auth over one rolled-back connection with a controllable clock. */
-function setup(conn) {
+function setup(conn, { requireAdmin2fa = false } = {}) {
   const clock = { t: START.getTime() };
   const repos = createRepos(conn);
-  const auth = createAuth({ db: conn, vault, audit: repos.audit, settings: { sessionIdleMin: 60, sessionMaxHours: 12 }, now: () => new Date(clock.t) });
+  const settings = { sessionIdleMin: 60, sessionMaxHours: 12, requireAdmin2fa };
+  const auth = createAuth({ db: conn, vault, audit: repos.audit, settings, now: () => new Date(clock.t) });
   return { auth, repos, clock };
 }
+
+const userRow = async (conn, id) => (await conn.query('SELECT * FROM console_users WHERE id = ?', [id]))[0][0];
 
 async function adminWithPassword(auth, email = 'zz-owner@example.com', password = 'Correct-pass-123') {
   const { user, password: temp } = await auth.createUser({ email, name: 'เจ้าของ', role: 'admin' }, null, '127.0.0.1');
@@ -133,6 +136,70 @@ describe('console auth', { skip: skipIfNoDb }, () => {
       const third = await auth.login({ email: 'zz-owner@example.com', password });
       await assert.rejects(auth.verifyLoginTotp(third.token, code, null), (e) => e.statusCode === 401, 'the same code twice');
       assert.equal(await auth.authenticate(third.token), null, 'a failed code ends that sign-in attempt');
+    });
+  });
+
+  /** Sign in with the password, turn on TOTP; returns what later steps need. */
+  async function withTotp(auth, clock, email = 'zz-owner@example.com', role = 'admin') {
+    const { user, password: temp } = await auth.createUser({ email, name: 'ทดสอบ 2FA', role }, null, null);
+    const password = 'Correct-pass-123';
+    const first = await auth.login({ email, password: temp });
+    const s = await auth.authenticate(first.token);
+    await auth.changePassword(s.user, temp, password, { keepSession: s.session.id });
+    const { secret } = await auth.totpSetup(s.user);
+    const { recoveryCodes } = await auth.totpEnable(s.user, totpAt(secret, Math.floor(clock.t / 30000)));
+    return { user, password, secret, recoveryCodes };
+  }
+
+  test('recovery codes: ten one-time codes at enable, each signs in once, regenerating replaces them', async () => {
+    await withRollback(pool, async (conn) => {
+      const { auth, repos, clock } = setup(conn);
+      const { user, password, recoveryCodes } = await withTotp(auth, clock);
+      assert.equal(recoveryCodes.length, 10);
+      assert.equal(new Set(recoveryCodes).size, 10);
+      for (const c of recoveryCodes) assert.match(c, /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$/);
+      assert.equal(await auth.recoveryCodesLeft(user), 10);
+      const [stored] = await conn.query('SELECT code_hash FROM console_recovery_codes WHERE user_id = ?', [user.id]);
+      assert.ok(stored.every((r) => !recoveryCodes.some((c) => r.code_hash.includes(c.replace('-', '')))), 'only hashes are stored');
+
+      const a = await auth.login({ email: 'zz-owner@example.com', password });
+      await auth.verifyLoginTotp(a.token, ` ${recoveryCodes[0].toLowerCase().replace('-', ' ')} `, null);
+      assert.equal((await auth.authenticate(a.token)).session.mfa_ok, 1, 'a recovery code passes the 2FA step');
+      assert.equal(await auth.recoveryCodesLeft(user), 9);
+      assert.ok((await repos.audit.list({ page: 1, limit: 5 })).items.some((r) => r.action === 'login.recovery_code'));
+
+      const b = await auth.login({ email: 'zz-owner@example.com', password });
+      await assert.rejects(auth.verifyLoginTotp(b.token, recoveryCodes[0], null), (e) => e.statusCode === 401, 'used once only');
+
+      await assert.rejects(auth.regenerateRecoveryCodes(user, 'wrong-pass-1'), (e) => e.code === 'invalid_credentials');
+      const fresh = await auth.regenerateRecoveryCodes(user, password);
+      assert.equal(fresh.length, 10);
+      assert.equal(await auth.recoveryCodesLeft(user), 10);
+      const c = await auth.login({ email: 'zz-owner@example.com', password });
+      await assert.rejects(auth.verifyLoginTotp(c.token, recoveryCodes[1], null), (e) => e.statusCode === 401, 'old codes stop working');
+      const d = await auth.login({ email: 'zz-owner@example.com', password });
+      await auth.verifyLoginTotp(d.token, fresh[0], null);
+    });
+  });
+
+  test('required 2FA: admins without it must set it up, cannot turn it off; disable/reset clear the codes', async () => {
+    await withRollback(pool, async (conn) => {
+      const { auth, clock } = setup(conn, { requireAdmin2fa: true });
+      const { user: plain } = await adminWithPassword(auth, 'zz-plain@example.com');
+      assert.equal(auth.mfaSetupRequired(await userRow(conn, plain.id)), true);
+      const { user, password } = await withTotp(auth, clock);
+      assert.equal(auth.mfaSetupRequired(await userRow(conn, user.id)), false);
+      assert.equal(auth.publicUser(await userRow(conn, user.id)).mfaEnforced, true);
+      await assert.rejects(auth.totpDisable(user, password), (e) => e.statusCode === 409 && e.code === 'mfa_required');
+      await auth.resetTotp(user.id, null, null);
+      assert.equal(await auth.recoveryCodesLeft(user), 0, 'a reset clears the codes');
+      assert.equal(auth.mfaSetupRequired(await userRow(conn, user.id)), true, 'and the admin must set 2FA up again');
+
+      const viewer = await withTotp(auth, clock, 'zz-viewer2@example.com', 'viewer');
+      assert.equal(auth.mfaSetupRequired(await userRow(conn, viewer.user.id)), false, 'viewers are not forced');
+      assert.equal(auth.publicUser(await userRow(conn, viewer.user.id)).mfaEnforced, false);
+      await auth.totpDisable(viewer.user, viewer.password);
+      assert.equal(await auth.recoveryCodesLeft(viewer.user), 0, 'disabling clears the codes');
     });
   });
 

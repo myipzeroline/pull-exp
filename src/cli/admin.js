@@ -1,6 +1,7 @@
 // Console accounts from the terminal (the first admin, or a reset when nobody can sign in).
 //   npm run admin -- create --email you@example.com --name "ชื่อ" [--role admin|viewer]
 //   npm run admin -- reset-password --email you@example.com
+//   npm run admin -- reset-2fa --email you@example.com   (lost phone and recovery codes)
 //   npm run admin -- list
 import { parseArgs } from 'node:util';
 import { loadConfig, loadDotEnv } from '../config.js';
@@ -14,6 +15,7 @@ import { runCli, UsageError } from './run.js';
 const USAGE = `Usage:
   npm run admin -- create --email <email> --name "<name>" [--role admin|viewer]
   npm run admin -- reset-password --email <email>
+  npm run admin -- reset-2fa --email <email>
   npm run admin -- list`;
 
 await runCli(async () => {
@@ -30,7 +32,7 @@ await runCli(async () => {
     if (!values.email) throw new UsageError('--email is required');
     if (!values.name?.trim()) throw new UsageError('--name is required');
     if (values.role && !['admin', 'viewer'].includes(values.role)) throw new UsageError('--role must be admin or viewer');
-  } else if (command === 'reset-password') {
+  } else if (command === 'reset-password' || command === 'reset-2fa') {
     if (!values.email) throw new UsageError('--email is required');
   } else if (command !== 'list') {
     throw new UsageError(`Unknown command "${command}"`);
@@ -60,6 +62,14 @@ await runCli(async () => {
       if (!user) throw new Error(`No console user with email ${values.email}`);
       const password = await auth.resetPassword(user.id, null, 'cli');
       console.log(`New temporary password for ${user.email}: ${password}\n(shown once; all their sessions were signed out)`);
+      return 0;
+    }
+    if (command === 'reset-2fa') {
+      const user = (await auth.listUsers()).find((u) => u.email === values.email.trim().toLowerCase());
+      if (!user) throw new Error(`No console user with email ${values.email}`);
+      await auth.resetTotp(user.id, null, 'cli');
+      console.log(`2FA and recovery codes removed for ${user.email}; all their sessions were signed out.`);
+      if (user.role === 'admin' && config.console.requireAdmin2fa) console.log('They will be asked to set up 2FA again right after signing in.');
       return 0;
     }
     const users = await auth.listUsers();

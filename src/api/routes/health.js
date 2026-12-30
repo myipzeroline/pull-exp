@@ -1,4 +1,3 @@
-const STALE_AFTER_SEC = 300;
 // Health is public and unthrottled: probe the DB at most this often, outages included.
 const PROBE_TTL_MS = 5000;
 
@@ -31,7 +30,7 @@ const healthSchema = {
 };
 
 /** GET /v1/health — public. 503 when the DB is unreachable; "degraded" when polling is stale. */
-export default async function healthRoutes(app, { repos, cache, now, version, startedAt }) {
+export default async function healthRoutes(app, { config, repos, cache, now, version, startedAt }) {
   /** Never throws: a DB outage is a result ({ db: 'down' }) so it is cached like any other. */
   async function probe() {
     try {
@@ -52,7 +51,7 @@ export default async function healthRoutes(app, { repos, cache, now, version, st
       schema: {
         tags: ['system'],
         summary: 'Service health (no API key needed)',
-        description: '`degraded` when the scraper has not completed a poll in the last 5 minutes; HTTP 503 when the database is down.',
+        description: '`degraded` when the scraper has not completed a poll within its longest planned gap (12.5 min by default); HTTP 503 when the database is down.',
         security: [],
         response: { 200: healthSchema, 503: healthSchema },
       },
@@ -61,7 +60,7 @@ export default async function healthRoutes(app, { repos, cache, now, version, st
       const { db, jobs } = await cache.wrap('health-probe', PROBE_TTL_MS, probe);
       const lastPoll = jobs['poll-latest']?.lastSuccessAt;
       const lastPollAgeSec = lastPoll ? Math.round((now().getTime() - new Date(lastPoll).getTime()) / 1000) : null;
-      const status = db === 'down' ? 'down' : lastPollAgeSec === null || lastPollAgeSec > STALE_AFTER_SEC ? 'degraded' : 'ok';
+      const status = db === 'down' ? 'down' : lastPollAgeSec === null || lastPollAgeSec > config.scraper.staleAfterSec ? 'degraded' : 'ok';
 
       reply.code(db === 'down' ? 503 : 200).header('cache-control', 'no-store');
       return {

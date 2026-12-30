@@ -136,6 +136,7 @@ p{margin:0}
 .field .hint{font-size:12.5px}
 .inp,select.inp,textarea.inp{min-height:42px;width:100%;padding:0 12px;border:1px solid var(--line-strong);border-radius:var(--r-sm);background:var(--surface);color:var(--ink)}
 textarea.inp{padding:10px 12px;min-height:84px;resize:vertical;font-family:var(--mono);font-size:13px}
+textarea.inp.prose{font-family:var(--font);font-size:15px;min-height:64px}
 select.inp{padding-right:28px}
 .inp:hover{border-color:var(--ink-2)}
 .inp::placeholder{color:oklch(0.5 0.01 293)}
@@ -195,7 +196,7 @@ select.inp{padding-right:28px}
 .section.flush{overflow:hidden}
 .res-row{break-inside:avoid;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 14px;align-items:center;padding:11px 18px;border-bottom:1px solid var(--line)}
 .res-name{display:grid;gap:1px;min-width:0}
-.res-name a{color:var(--ink);font-weight:650;text-decoration:none;overflow-wrap:anywhere}
+.res-name a{color:var(--ink);font-weight:650;text-decoration:none;overflow-wrap:break-word}
 .res-name a:hover{color:var(--action);text-decoration:underline}
 .res-meta{font-size:12.5px;color:var(--ink-2)}
 .nums{display:flex;align-items:flex-end;gap:4px 18px;flex-wrap:wrap;justify-content:flex-end}
@@ -219,6 +220,41 @@ select.inp{padding-right:28px}
 @keyframes arrive{from{background:var(--ok-bg)}to{background:transparent}}
 .latest .nums{justify-content:flex-start;gap:8px 32px}
 .latest .n{justify-items:start}
+
+/* ---------- lottery types & flags ---------- */
+/* Categorical type colors: the dataviz reference hues minus violet (too close to Zero Purple), in the one order
+   that passes every adjacent check (validate_palette: worst CVD ΔE 9.2, normal-vision 15.6); "อื่นๆ" is neutral.
+   Labels stay ink; the square swatch carries identity (status dots are round, so the two never read alike). */
+:root{
+  --t-official:#2a78d6;--t-stock:#eb6834;--t-vip:#1baf7a;--t-special:#008300;
+  --t-visa:#e87ba4;--t-laos:#eda100;--t-hanoi:#e34948;--t-other:oklch(0.62 0.012 293);
+}
+[data-type]{--t:var(--t-other)}
+[data-type="official"]{--t:var(--t-official)}
+[data-type="stock"]{--t:var(--t-stock)}
+[data-type="vip"]{--t:var(--t-vip)}
+[data-type="special"]{--t:var(--t-special)}
+[data-type="visa"]{--t:var(--t-visa)}
+[data-type="laos"]{--t:var(--t-laos)}
+[data-type="hanoi"]{--t:var(--t-hanoi)}
+.swatch{flex:none;display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--t)}
+.ttag{display:inline-flex;align-items:center;gap:7px;white-space:nowrap}
+.res-group{scroll-margin-top:72px}
+.res-group[data-type] .res-group-head{background:color-mix(in oklab,var(--t) 13%,var(--surface));gap:9px}
+.res-group-head .swatch{width:11px;height:11px}
+.chip[data-type]{display:inline-flex;align-items:center;gap:7px}
+.chip[aria-pressed="true"] .swatch{box-shadow:0 0 0 1.5px var(--surface)}
+.legend{padding:0 18px 14px}
+.legend .chip{min-height:30px;font-size:13px;padding:0 11px}
+/* phones: one swipeable row instead of four wrapped rows above the results */
+@media (max-width:560px){.legend{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding:0 14px 12px}.legend::-webkit-scrollbar{display:none}.legend .chip{flex:none}}
+/* country flags (flag-icons SVGs): a hairline keeps white flags (Japan) from melting into the page */
+.flag{flex:none;width:20px;height:15px;border-radius:2px;object-fit:cover;outline:1px solid oklch(0.23 0.012 293 / .14);outline-offset:-1px}
+.flag.lg{width:32px;height:24px;border-radius:3px;vertical-align:-3px;margin-right:10px}
+.res-name a,.table .t-name a,.flagged{display:inline-flex;align-items:center;gap:8px}
+.res-meta,.t-sub.indent{padding-left:28px}
+/* a lottery's newest draw sits on a field of its type's color */
+.section.typed{background:color-mix(in oklab,var(--t) 9%,var(--surface));border-color:color-mix(in oklab,var(--t) 28%,var(--line))}
 
 /* ---------- tables ---------- */
 .table-wrap{position:relative;overflow-x:auto;-webkit-overflow-scrolling:touch}
@@ -295,3 +331,46 @@ dialog.modal::backdrop{background:oklch(0.23 0.012 293 / .4)}
 .tag{display:inline-block;padding:1px 8px;border-radius:6px;background:var(--surface-2);font-size:12.5px;color:var(--ink-2);margin:2px 4px 2px 0;overflow-wrap:anywhere}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 @media (forced-colors:active){.badge::before{forced-color-adjust:none}}
+
+/* ---------- 2FA recovery codes ---------- */
+.inp.code.wide{letter-spacing:.14em;font-size:21px;text-transform:uppercase}
+.auth-links{display:flex;flex-wrap:wrap;gap:8px 18px;justify-content:space-between}
+.codes{list-style:none;margin:0;padding:14px 16px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 22px;
+  background:var(--surface-2);border:1px solid var(--line);border-radius:var(--r-sm);counter-reset:code}
+.codes li{display:flex;gap:10px;align-items:baseline;counter-increment:code}
+.codes li::before{content:counter(code);min-width:1.6em;text-align:right;font-size:12px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.codes code{font:600 16px/1.4 var(--mono);letter-spacing:.06em}
+@media (max-width:420px){.codes{grid-template-columns:minmax(0,1fr)}}
+
+/* ---------- result corrections ---------- */
+.chg{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-variant-numeric:tabular-nums}
+.chg s{color:var(--ink-2);text-decoration-thickness:1px}
+.chg .icon{width:15px;height:15px;color:var(--ink-2);flex:none}
+.badges{display:inline-flex;flex-wrap:wrap;gap:6px}
+.revs{list-style:none;margin:0;padding:0;display:grid;gap:12px}
+.revs>li{display:grid;gap:3px;min-width:0}
+.revs>li>a{display:inline-flex;align-items:center;gap:8px;font-weight:600;color:var(--ink);text-decoration:none;justify-self:start}
+.revs>li>a:hover{color:var(--action);text-decoration:underline}
+.revs-when{font-size:12.5px;color:var(--ink-2)}
+.table tr.hist-row>td{background:var(--surface-2);padding:14px 18px}
+.table tr.hist-row>td>*+*{margin-top:12px}
+@media (max-width:640px){.only-wide{display:none!important}}
+@media (min-width:641px){.only-narrow{display:none!important}}
+.revs.pad{padding:4px 18px 16px}
+/* phones: badges under the date, one expander per row instead of an actions column */
+.table .show-sm{display:none}
+@media (max-width:640px){
+  .table .btn.show-sm{display:inline-flex}
+  .table .row.show-sm,.table .badges.show-sm{display:flex}
+  .table td>.badges.show-sm{margin-top:6px}
+}
+.btn.expander .icon{transition:transform .2s var(--ease)}
+.btn.expander[aria-expanded="true"] .icon{transform:rotate(90deg)}
+@media (prefers-reduced-motion:reduce){.btn.expander .icon{transition:none}}
+.table tr.is-conflict>td{background:var(--err-bg)}
+.conflicts{list-style:none;margin:4px 0 0;padding:0;display:grid;gap:10px}
+.conflicts>li{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding-top:10px;border-top:1px solid color-mix(in oklab,var(--err) 18%,transparent)}
+.conflicts>li>a{display:inline-flex;align-items:center;gap:8px;font-weight:600;color:inherit}
+.conflict-vals{display:inline-flex;flex-wrap:wrap;gap:4px 14px;color:var(--ink)}
+.conflicts .btn{margin-left:auto}
+.row.fields>.field{flex:1 1 160px}

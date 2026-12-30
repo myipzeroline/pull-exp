@@ -26,3 +26,16 @@ export class SourceHttpError extends SourceError {
     this.url = url;
   }
 }
+
+/**
+ * The source pushed back (rate limit, block, challenge page or "come back later"): every request pauses until
+ * `until` (epoch ms). Never something to get around: we wait, the console shows it.
+ */
+export class SourceBlockedError extends SourceHttpError {
+  constructor({ status, url, reason, until }) {
+    super(status, url);
+    this.message = `Source asked us to back off (${reason}, HTTP ${status}); paused until ${new Date(until).toISOString()}`;
+    this.reason = reason;
+    this.until = until;
+  }
+}

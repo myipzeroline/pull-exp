@@ -1,7 +1,7 @@
 import { ApiError } from '../api/errors.js';
 import {
-  dummyPasswordCheck, hashPassword, newTotpSecret, otpauthUri, passwordProblem, randomToken, sha256hex,
-  temporaryPassword, verifyPassword, verifyTotp,
+  canonicalRecoveryCode, dummyPasswordCheck, hashPassword, newRecoveryCode, newTotpSecret, otpauthUri, passwordProblem,
+  randomToken, sha256hex, temporaryPassword, verifyPassword, verifyTotp,
 } from '../lib/security.js';
 
 export const ROLES = ['admin', 'viewer'];
@@ -9,6 +9,7 @@ const MAX_FAILURES = 5;
 const LOCK_MINUTES = 15;
 const TOUCH_EVERY_MS = 60_000;
 const ISSUER = 'zeroLotto';
+const RECOVERY_CODES = 10;
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]+\.[^\s@]{2,}$/;
 
 const normalizeEmail = (email) => String(email ?? '').trim().toLowerCase();
@@ -23,6 +24,8 @@ export function createAuth({ db, vault, audit = null, settings, now = () => new 
   const log = (entry) => audit?.record(entry);
 
   const actorOf = (u) => (u ? { id: u.id, email: u.email } : null);
+  /** 2FA is mandatory for this account (admins, unless REQUIRE_ADMIN_2FA=false). */
+  const enforced = (u) => Boolean(settings.requireAdmin2fa) && u.role === 'admin';
 
   function publicUser(u) {
     return {
@@ -31,6 +34,7 @@ export function createAuth({ db, vault, audit = null, settings, now = () => new 
       name: u.name,
       role: u.role,
       totpEnabled: Boolean(u.totp_enabled),
+      mfaEnforced: enforced(u),
       mustChangePassword: Boolean(u.must_change_password),
       isActive: Boolean(u.is_active),
       lastLoginAt: u.last_login_at ?? null,
@@ -76,6 +80,25 @@ export function createAuth({ db, vault, audit = null, settings, now = () => new 
     return role;
   }
 
+  /** Replace a user's recovery codes with ten new ones; only their keyed hashes are stored. */
+  async function issueRecoveryCodes(userId) {
+    const codes = new Set();
+    while (codes.size < RECOVERY_CODES) codes.add(newRecoveryCode());
+    const list = [...codes];
+    const t = now();
+    await db.query('DELETE FROM console_recovery_codes WHERE user_id = ?', [userId]);
+    await db.query('INSERT INTO console_recovery_codes (user_id, code_hash, created_at) VALUES ?',
+      [list.map((c) => [userId, vault.mac(canonicalRecoveryCode(c)), t])]);
+    return list;
+  }
+
+  const dropRecoveryCodes = (userId) => db.query('DELETE FROM console_recovery_codes WHERE user_id = ?', [userId]);
+
+  async function recoveryCodesLeft(user) {
+    const [[r]] = await db.query('SELECT COUNT(*) AS n FROM console_recovery_codes WHERE user_id = ? AND used_at IS NULL', [user.id]);
+    return Number(r.n);
+  }
+
   async function countActiveAdmins() {
     const [[r]] = await db.query("SELECT COUNT(*) AS n FROM console_users WHERE role = 'admin' AND is_active = 1");
     return Number(r.n);
@@ -84,6 +107,10 @@ export function createAuth({ db, vault, audit = null, settings, now = () => new 
   return {
     publicUser,
     countActiveAdmins,
+    recoveryCodesLeft,
+
+    /** An admin who must turn on 2FA before anything else (the console only lets them reach the setup). */
+    mfaSetupRequired: (u) => enforced(u) && !u.totp_enabled,
 
     async login({ email, password, ip = null, userAgent = null }) {
       const u = await userByEmail(email);
@@ -112,22 +139,35 @@ export function createAuth({ db, vault, audit = null, settings, now = () => new 
       return { token, csrf, mfaRequired: Boolean(u.totp_enabled), user: publicUser(u) };
     },
 
-    /** Second step of sign-in. A wrong or reused code ends this attempt (the password is needed again). */
+    /**
+     * Second step of sign-in: a code from the authenticator app, or one unused recovery code (spent on use).
+     * A wrong or reused code ends this attempt (the password is needed again).
+     */
     async verifyLoginTotp(token, code, ip = null) {
       const id = token ? sha256hex(token) : '';
       const [rows] = await db.query('SELECT * FROM console_sessions WHERE id = ?', [id]);
       const s = rows[0];
       if (!s || new Date(s.expires_at) <= now()) throw new ApiError(401, 'unauthorized', 'กรุณาเข้าสู่ระบบ');
       const u = await userById(s.user_id);
-      const step = u?.totp_enabled && u.totp_secret_enc
-        ? verifyTotp(vault.decrypt(u.totp_secret_enc), code, { now: now().getTime(), lastStep: u.totp_last_step })
-        : null;
-      if (step == null) {
+      const recovery = canonicalRecoveryCode(code);
+      let ok = false;
+      if (u?.totp_enabled && recovery) {
+        const [res] = await db.query(
+          'UPDATE console_recovery_codes SET used_at = ? WHERE user_id = ? AND code_hash = ? AND used_at IS NULL',
+          [now(), u.id, vault.mac(recovery)],
+        );
+        ok = res.affectedRows === 1;
+        if (ok) await log({ actor: actorOf(u), action: 'login.recovery_code', details: { left: await recoveryCodesLeft(u) }, ip });
+      } else if (u?.totp_enabled && u.totp_secret_enc) {
+        const step = verifyTotp(vault.decrypt(u.totp_secret_enc), code, { now: now().getTime(), lastStep: u.totp_last_step });
+        ok = step != null;
+        if (ok) await db.query('UPDATE console_users SET totp_last_step = ? WHERE id = ? AND (totp_last_step IS NULL OR totp_last_step < ?)', [step, u.id, step]);
+      }
+      if (!ok) {
         await db.query('DELETE FROM console_sessions WHERE id = ?', [id]);
         await log({ actor: actorOf(u), action: 'login.mfa_failed', ip });
         throw new ApiError(401, 'unauthorized', 'รหัส 2FA ไม่ถูกต้อง เข้าสู่ระบบใหม่อีกครั้ง');
       }
-      await db.query('UPDATE console_users SET totp_last_step = ? WHERE id = ? AND (totp_last_step IS NULL OR totp_last_step < ?)', [step, u.id, step]);
       await db.query('UPDATE console_sessions SET mfa_ok = 1, last_seen_at = ? WHERE id = ?', [now(), id]);
     },
 
@@ -174,6 +214,7 @@ export function createAuth({ db, vault, audit = null, settings, now = () => new 
       return { secret, uri: otpauthUri({ secret, account: user.email, issuer: ISSUER }) };
     },
 
+    /** Turns 2FA on and returns ten recovery codes (shown once by the caller). */
     async totpEnable(user, code, { ip = null } = {}) {
       const u = await userById(user.id);
       if (!u?.totp_pending_enc) throw new ApiError(400, 'invalid_code', 'เริ่มตั้งค่า 2FA ใหม่อีกครั้ง');
@@ -184,13 +225,27 @@ export function createAuth({ db, vault, audit = null, settings, now = () => new 
         'UPDATE console_users SET totp_secret_enc = totp_pending_enc, totp_pending_enc = NULL, totp_enabled = 1, totp_last_step = ? WHERE id = ?',
         [step, u.id],
       );
+      const recoveryCodes = await issueRecoveryCodes(u.id);
       await log({ actor: actorOf(u), action: 'me.totp_enable', ip });
+      return { recoveryCodes };
+    },
+
+    /** New recovery codes (the old ones stop working). Needs the password and 2FA on. */
+    async regenerateRecoveryCodes(user, password, { ip = null } = {}) {
+      const u = await userById(user.id);
+      if (!u || !(await verifyPassword(password, u.password_hash))) throw new ApiError(400, 'invalid_credentials', 'รหัสผ่านไม่ถูกต้อง');
+      if (!u.totp_enabled) throw new ApiError(409, 'totp_off', 'เปิด 2FA ก่อน จึงจะสร้างรหัสสำรองได้');
+      const codes = await issueRecoveryCodes(u.id);
+      await log({ actor: actorOf(u), action: 'me.recovery_codes', ip });
+      return codes;
     },
 
     async totpDisable(user, password, { ip = null } = {}) {
       const u = await userById(user.id);
+      if (u && enforced(u)) throw new ApiError(409, 'mfa_required', 'บัญชี admin ต้องเปิด 2FA ไว้เสมอ');
       if (!u || !(await verifyPassword(password, u.password_hash))) throw new ApiError(400, 'invalid_credentials', 'รหัสผ่านไม่ถูกต้อง');
       await db.query('UPDATE console_users SET totp_enabled = 0, totp_secret_enc = NULL, totp_pending_enc = NULL, totp_last_step = NULL WHERE id = ?', [u.id]);
+      await dropRecoveryCodes(u.id);
       await log({ actor: actorOf(u), action: 'me.totp_disable', ip });
     },
 
@@ -263,6 +318,7 @@ export function createAuth({ db, vault, audit = null, settings, now = () => new 
       const u = await userById(id);
       if (!u) throw new ApiError(404, 'not_found', 'ไม่พบผู้ใช้');
       await db.query('UPDATE console_users SET totp_enabled = 0, totp_secret_enc = NULL, totp_pending_enc = NULL, totp_last_step = NULL WHERE id = ?', [id]);
+      await dropRecoveryCodes(id);
       await endSessions(id);
       await log({ actor: actorOf(actor), action: 'user.reset_totp', target: `${u.name} <${u.email}>`, ip });
     },

@@ -1,10 +1,14 @@
 // Screenshots of every console page at desktop and phone size, for design review.
 // Needs a running server and a console account:
 //   SHOT_EMAIL=… SHOT_PASSWORD=… [SHOT_NEW_PASSWORD=…] [BASE=http://localhost:3000] npm run shots
+// Use a throwaway account: when 2FA is required the script turns it on (and keeps its recovery codes).
 // Writes PNGs to .impeccable/review/ and exits 1 if the page logged errors (CSP violations included).
+// The "demo" captures fill corrections, conflicts and a paused scraper with made-up data inside the browser
+// (requests answered locally): no lottery result is ever changed for the review.
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import puppeteer from 'puppeteer-core';
+import { totpAt } from '../src/lib/security.js';
 
 const BASE = process.env.BASE ?? 'http://localhost:3000';
 const OUT = '.impeccable/review';
@@ -21,6 +25,7 @@ const PAGES = [
   ['results', '#/results'],
   ['lotteries', '#/lotteries'],
   ['lottery', '#/lotteries/goverment'],
+  ['corrections', '#/corrections'],
   ['keys', '#/keys'],
   ['scraper', '#/scraper'],
   ['users', '#/users'],
@@ -38,6 +43,133 @@ for (const f of readdirSync(OUT)) if (f.endsWith('.png')) rmSync(`${OUT}/${f}`);
 const errors = [];
 const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ['--no-first-run', '--no-default-browser-check'] });
 let pass = password;
+let totpSecret = null;
+let lastStep = -1;
+let recoveryCodes = [];
+
+/** A fresh TOTP code (waits for the next 30 s step when this one was already used: codes never repeat). */
+async function freshCode() {
+  let step = Math.floor(Date.now() / 30000);
+  if (step <= lastStep) {
+    await new Promise((r) => setTimeout(r, (lastStep + 1) * 30000 - Date.now() + 200));
+    step = Math.floor(Date.now() / 30000);
+  }
+  lastStep = step;
+  return totpAt(totpSecret, step);
+}
+
+/** Password → (forced password change) → (forced 2FA setup | 2FA code | recovery code) → the console. */
+async function signIn(page, vp, { useRecovery = false } = {}) {
+  await page.goto(`${BASE}/admin`, { waitUntil: 'networkidle0' });
+  await page.waitForSelector('input[name=email]');
+  await shot(page, `${vp}-login`);
+  await page.type('input[name=email]', email);
+  await page.type('input[name=password]', pass);
+  await Promise.all([page.waitForNetworkIdle({ idleTime: 300 }), page.click('button[type=submit]')]);
+  const step = () => page.waitForSelector('.shell, input[name=next], img.totp-qr, input[name=code]', { timeout: 15000 });
+  await step();
+  if (await page.$('input[name=next]')) {
+    await shot(page, `${vp}-force-password`);
+    await page.type('input[name=current]', pass);
+    await page.type('input[name=next]', newPassword);
+    await page.type('input[name=again]', newPassword);
+    await page.click('button[type=submit]');
+    pass = newPassword;
+    await page.waitForFunction(() => !document.querySelector('input[name=next]'), { timeout: 15000 });
+    await step();
+  }
+  if (await page.$('.auth-card img.totp-qr, .auth-card .steps')) {
+    await page.waitForSelector('img.totp-qr');
+    await page.waitForFunction(() => document.querySelector('img.totp-qr').complete && document.querySelector('img.totp-qr').naturalWidth > 0);
+    await shot(page, `${vp}-force-2fa`, { full: true });
+    totpSecret = (await page.$eval('.secret-value code', (c) => c.textContent)).replace(/\s+/g, '');
+    await page.type('input[name=code]', await freshCode());
+    await page.click('.auth-card button[type=submit]');
+    await page.waitForSelector('dialog.modal[open] .codes li');
+    recoveryCodes = await page.$$eval('dialog.modal[open] .codes code', (cs) => cs.map((c) => c.textContent));
+    if (recoveryCodes.length !== 10) throw new Error(`expected 10 recovery codes, got ${recoveryCodes.length}`);
+    await shot(page, `${vp}-recovery-codes`);
+    await page.evaluate(() => [...document.querySelectorAll('dialog.modal[open] button')].find((b) => b.textContent.includes('ปิดหน้าต่าง')).click());
+    console.log('  ✓ flow: forced 2FA setup → 10 recovery codes shown once');
+  } else if (await page.$('input[name=code]')) {
+    await shot(page, `${vp}-totp`);
+    if (useRecovery && recoveryCodes.length) {
+      await page.evaluate(() => [...document.querySelectorAll('.auth-links button')].find((b) => b.textContent.includes('รหัสสำรอง')).click());
+      await page.waitForSelector('input[name=code][placeholder="XXXX-XXXX"]');
+      await shot(page, `${vp}-totp-recovery`);
+      await page.type('input[name=code]', recoveryCodes.shift().toLowerCase());
+      await page.click('.auth-card button[type=submit]');
+      console.log('  ✓ flow: signed in with a recovery code');
+    } else {
+      await page.type('input[name=code]', await freshCode());
+    }
+  }
+  await page.waitForSelector('.shell', { timeout: 20000 });
+}
+
+// ---------- demo data for the states the real database does not have right now ----------
+
+const DEMO_NOW = Date.now();
+const ago = (min) => new Date(DEMO_NOW - min * 60000).toISOString();
+const demoRevisions = [
+  { id: 3, slug: 'goverment', name: 'รัฐบาลไทย', type: 'official', flag: 'thailand', drawDate: '2026-12-16', oldTop: '605213', oldBottom: '01', newTop: '605203', newBottom: '01', origin: 'manual', actorLabel: 'admin@example.com', reason: 'ตรวจกับประกาศกองสลากแล้ว ต้นทางพิมพ์เลขผิด', at: ago(12) },
+  { id: 2, slug: 'nikkei-morning', name: 'นิเคอิ รอบเช้า', type: 'stock', flag: 'japan', drawDate: '2026-12-30', oldTop: '418', oldBottom: '72', newTop: '418', newBottom: '27', origin: 'source', actorLabel: null, reason: null, at: ago(95) },
+  { id: 1, slug: 'lao-pattana', name: 'ลาวพัฒนา', type: 'laos', flag: 'laos', drawDate: '2026-12-29', oldTop: '1234', oldBottom: '34', newTop: '4321', newBottom: '21', origin: 'unlock', actorLabel: 'admin@example.com', reason: 'ต้นทางแก้ถูกแล้ว', at: ago(60 * 26) },
+];
+const demoConflicts = [
+  { slug: 'goverment', name: 'รัฐบาลไทย', type: 'official', flag: 'thailand', drawDate: '2026-12-16', number: '605203', bottom2: '01', sourceTop: '605213', sourceBottom: '01', lockedBy: 'admin@example.com', lockedAt: ago(12), lockedReason: 'ตรวจกับประกาศกองสลากแล้ว' },
+];
+const json = (data) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(data) });
+
+/** Answer some console API requests with demo data (GETs merge into the real answer; changes never reach the server). */
+async function demoMode(page, { paused = false } = {}) {
+  const cookie = (await page.cookies()).map((c) => `${c.name}=${c.value}`).join('; ');
+  const real = async (url) => (await fetch(url, { headers: { cookie } })).json();
+  await page.setRequestInterception(true);
+  page.on('request', async (req) => {
+    if (req.isInterceptResolutionHandled()) return;
+    const url = new URL(req.url());
+    const path = url.pathname;
+    try {
+      if (req.method() === 'POST' && /^\/admin\/api\/draws\/[^/]+\/[^/]+\/(override|unlock)$/.test(path)) return req.respond(json({ ok: true, data: null }));
+      if (req.method() !== 'GET' || !path.startsWith('/admin/api/')) return req.continue();
+      if (path === '/admin/api/overview') {
+        const r = await real(req.url());
+        return req.respond(json({ ...r, data: { ...r.data, corrections: demoRevisions, conflicts: demoConflicts } }));
+      }
+      if (path === '/admin/api/corrections') return req.respond(json({ ok: true, data: demoRevisions, meta: { page: 1, limit: 50, total: 3, totalPages: 1 } }));
+      if (path === '/admin/api/conflicts') return req.respond(json({ ok: true, data: demoConflicts }));
+      if (path === '/admin/api/lotteries/goverment/results') {
+        const r = await real(req.url());
+        const items = r.data.items.map((d, i) => (i === 0
+          ? { ...d, number: '605203', top3: '203', top2: '03', revision: 2, locked: true, lockedBy: 'admin@example.com', lockedReason: 'ตรวจกับประกาศกองสลากแล้ว', sourceTop: '605213', sourceBottom: d.bottom2 }
+          : i === 2 ? { ...d, revision: 2 } : d));
+        return req.respond(json({ ...r, data: { ...r.data, items } }));
+      }
+      if (/^\/admin\/api\/draws\/goverment\//.test(path)) {
+        return req.respond(json({ ok: true, data: {
+          drawDate: path.split('/').pop(), number: '605203', bottom2: '01', locked: true, lockedBy: 'admin@example.com', lockedAt: ago(12),
+          lockedReason: 'ตรวจกับประกาศกองสลากแล้ว', sourceTop: '605213', sourceBottom: '01',
+          revisions: [demoRevisions[0], { ...demoRevisions[0], id: 0, origin: 'source', oldTop: '605203', newTop: '605213', actorLabel: null, reason: null, at: ago(40) }],
+        } }));
+      }
+      if (path === '/admin/api/jobs') {
+        const r = await real(req.url());
+        const scraper = {
+          holder: 'server-01:4123:a1b2c3', active: true, expiresAt: ago(-3), updatedAt: ago(0.5),
+          poll: { mode: 'due', due: 3, nextAt: ago(-1.2), nextDrawAt: ago(-14) },
+          history: { nextAt: ago(-38), running: false },
+          source: paused ? { coolingDownUntil: ago(-25), reason: 'rate_limited', status: 429, streak: 1 } : { coolingDownUntil: null, reason: null, status: null, streak: 0 },
+        };
+        return req.respond(json({ ...r, data: { ...r.data, scraper } }));
+      }
+      return req.continue();
+    } catch (err) {
+      errors.push(`demo intercept ${path}: ${err.message}`);
+      return req.continue();
+    }
+  });
+}
 
 async function settle(page) {
   await page.waitForNetworkIdle({ idleTime: 400, timeout: 15000 }).catch(() => {});
@@ -68,22 +200,7 @@ try {
     });
     page.on('pageerror', (e) => errors.push(`[${vp}] page: ${e.message}`));
 
-    await page.goto(`${BASE}/admin`, { waitUntil: 'networkidle0' });
-    await page.waitForSelector('input[name=email]');
-    await shot(page, `${vp}-login`);
-    await page.type('input[name=email]', email);
-    await page.type('input[name=password]', pass);
-    await Promise.all([page.waitForNetworkIdle({ idleTime: 300 }), page.click('button[type=submit]')]);
-    await page.waitForSelector('.shell, input[name=next]', { timeout: 15000 });
-    if (await page.$('input[name=next]')) {
-      await shot(page, `${vp}-force-password`);
-      await page.type('input[name=current]', pass);
-      await page.type('input[name=next]', newPassword);
-      await page.type('input[name=again]', newPassword);
-      await page.click('button[type=submit]');
-      await page.waitForSelector('.shell', { timeout: 15000 });
-      pass = newPassword;
-    }
+    await signIn(page, vp, { useRecovery: vp === 'mobile' });
 
     for (const [name, hash] of PAGES) {
       await page.evaluate((hh) => { location.hash = hh; }, hash);
@@ -115,14 +232,59 @@ try {
       await page.evaluate(() => document.querySelector('dialog.modal[open] .btn.danger').click());
       await page.waitForFunction(() => ![...document.querySelectorAll('tbody tr')].some((tr) => tr.textContent.includes('e2e ตรวจหน้าจอ')), { timeout: 10000 });
       console.log('  ✓ flow: key created, shown once, listed with its site, revoked');
-      await page.evaluate(() => { location.hash = '#/account'; });
-      await settle(page);
-      await page.evaluate(() => [...document.querySelectorAll('button')].find((b) => b.textContent.includes('เปิดใช้ 2FA')).click());
-      await page.waitForSelector('img.totp-qr');
-      await page.waitForFunction(() => document.querySelector('img.totp-qr').complete && document.querySelector('img.totp-qr').naturalWidth > 0);
-      await shot(page, `${vp}-flow-2fa-setup`);
-      console.log('  ✓ flow: 2FA setup shows a QR code');
     }
+
+    // demo states (made-up data answered inside the browser)
+    const demo = await context.newPage();
+    await demo.setViewport(viewport);
+    await demo.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+    demo.on('console', (m) => { if (m.type() === 'error') errors.push(`[${vp} demo] console: ${m.text()}`); });
+    demo.on('pageerror', (e) => errors.push(`[${vp} demo] page: ${e.message}`));
+    await demo.goto(`${BASE}/admin#/`, { waitUntil: 'networkidle0' });
+    await demoMode(demo, { paused: true });
+    for (const [name, hash] of [['overview', '#/'], ['corrections', '#/corrections'], ['lottery', '#/lotteries/goverment'], ['scraper', '#/scraper']]) {
+      await demo.evaluate((hh) => { location.hash = hh; location.reload(); }, hash);
+      await demo.waitForSelector('.page h1');
+      await settle(demo);
+      await shot(demo, `${vp}-demo-${name}`, { full: vp === 'desktop' && name !== 'scraper' });
+    }
+    // lottery page: open a draw's history inline, then the correction dialogs (answered locally)
+    await demo.evaluate(() => { location.hash = '#/lotteries/goverment'; });
+    await demo.waitForSelector('tbody tr button[aria-expanded]');
+    await settle(demo);
+    // the controls a person can see at this size: "ประวัติ" + row buttons on desktop, the row expander on phones
+    const openPanel = (narrow) => demo.evaluate((n) => {
+      const row = document.querySelector('tbody tr');
+      row.querySelector(n ? '.expander' : '.row-actions button[aria-expanded]').click();
+    }, narrow);
+    const narrow = vp === 'mobile';
+    const clickAction = async (index) => {
+      if (narrow) {
+        await openPanel(true);
+        await demo.waitForSelector('tr.hist-row .row.show-sm button');
+        await demo.evaluate((i) => document.querySelectorAll('tr.hist-row .row.show-sm button')[i].click(), index);
+      } else {
+        await demo.evaluate((i) => document.querySelector('tbody tr .row-actions').querySelectorAll('button')[i + 1].click(), index);
+      }
+    };
+    await openPanel(narrow);
+    await demo.waitForSelector('tr.hist-row .revs li');
+    const panelY = await demo.evaluate(() => Math.max(0, document.querySelector('tr.hist-row').previousElementSibling.getBoundingClientRect().top + window.scrollY - 160));
+    await shotScrolled(demo, `${vp}-demo-lottery-history`, panelY);
+    if (narrow) await openPanel(true); // close it again
+    await clickAction(0);
+    await demo.waitForSelector('dialog.modal[open] textarea[name=reason]');
+    await demo.type('dialog.modal[open] textarea[name=reason]', 'ตรวจกับประกาศทางการแล้ว');
+    await shot(demo, `${vp}-demo-override`);
+    await demo.click('dialog.modal[open] button[type=submit]');
+    await demo.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('ล็อกผลแล้ว')), { timeout: 10000 });
+    await settle(demo);
+    await clickAction(1);
+    await demo.waitForSelector('dialog.modal[open] textarea[name=reason]');
+    await shot(demo, `${vp}-demo-unlock`);
+    await demo.keyboard.press('Escape');
+    console.log('  ✓ demo: corrections, conflicts, locked rows, history, override + unlock dialogs, paused scraper');
+    await demo.close();
 
     if (vp === 'desktop') {
       await page.evaluate(() => { location.hash = '#/keys'; });

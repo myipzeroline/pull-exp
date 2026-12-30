@@ -60,12 +60,34 @@ export function temporaryPassword() {
   return `${out.slice(0, 7)}-${out.slice(7)}7`;
 }
 
+// ---------- 2FA recovery codes ----------
+
+const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O, 1/I
+const RECOVERY_RE = new RegExp(`^[${RECOVERY_ALPHABET}]{8}$`);
+
+/** One recovery code, `XXXX-XXXX` (40 random bits). */
+export function newRecoveryCode() {
+  let out = '';
+  for (let i = 0; i < 8; i += 1) out += RECOVERY_ALPHABET[crypto.randomInt(RECOVERY_ALPHABET.length)];
+  return `${out.slice(0, 4)}-${out.slice(4)}`;
+}
+
+/** What the person typed as a recovery code (any case, spaces or hyphen), or null if it cannot be one. */
+export function canonicalRecoveryCode(input) {
+  const c = String(input ?? '').toUpperCase().replace(/[\s-]/g, '');
+  return RECOVERY_RE.test(c) ? c : null;
+}
+
 // ---------- encryption at rest ----------
 
 export function createVault(masterKeyBase64) {
   const key = Buffer.from(String(masterKeyBase64 ?? ''), 'base64');
   if (key.length !== 32) throw new Error('CONSOLE_SECRET must be 32 random bytes in base64');
+  // a separate key for hashing, so the encryption key is never used for two things
+  const macKey = Buffer.from(crypto.hkdfSync('sha256', key, Buffer.alloc(0), 'zerolotto/mac', 32));
   return {
+    /** Keyed hash (HMAC-SHA256, hex): a leaked table of these cannot be brute-forced without CONSOLE_SECRET. */
+    mac: (text) => crypto.createHmac('sha256', macKey).update(String(text)).digest('hex'),
     encrypt(plain) {
       const iv = crypto.randomBytes(12);
       const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);

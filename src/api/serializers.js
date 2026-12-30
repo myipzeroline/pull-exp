@@ -36,6 +36,9 @@ export function drawToJson(d) {
     top3: d.topNumber.slice(-3),
     top2: d.topNumber.slice(-2),
     bottom2: d.bottomNumber,
+    // 1 = as first published; >1 = the numbers were corrected afterwards (correctedAt = when)
+    revision: Number(d.revision ?? 1),
+    correctedAt: iso(d.correctedAt ?? null),
     updatedAt: iso(d.updatedAt),
   };
 }

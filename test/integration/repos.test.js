@@ -32,6 +32,8 @@ const draw = (slug, drawDate, topNumber, bottomNumber, overrides = {}) => ({
   ...overrides,
 });
 
+const c3 = (r) => ({ inserted: r.inserted, updated: r.updated, unchanged: r.unchanged });
+
 describe('repositories', { skip: skipIfNoDb }, () => {
   let pool;
   before(async () => {
@@ -71,10 +73,10 @@ describe('repositories', { skip: skipIfNoDb }, () => {
       const repos = createRepos(conn);
       await repos.lotteries.upsertMany([lottery('zz-test-a')]);
       const first = [draw('zz-test-a', '2026-12-16', '111111', '11'), draw('zz-test-a', '2026-12-17', '605203', '01')];
-      assert.deepEqual(await repos.draws.upsertMany(first), { inserted: 2, updated: 0, unchanged: 0 });
-      assert.deepEqual(await repos.draws.upsertMany(first), { inserted: 0, updated: 0, unchanged: 2 });
+      assert.deepEqual(c3(await repos.draws.upsertMany(first)), { inserted: 2, updated: 0, unchanged: 0 });
+      assert.deepEqual(c3(await repos.draws.upsertMany(first)), { inserted: 0, updated: 0, unchanged: 2 });
       const corrected = [first[0], draw('zz-test-a', '2026-12-17', '605204', '01')];
-      assert.deepEqual(await repos.draws.upsertMany(corrected), { inserted: 0, updated: 1, unchanged: 1 });
+      assert.deepEqual(c3(await repos.draws.upsertMany(corrected)), { inserted: 0, updated: 1, unchanged: 1 });
       assert.equal((await repos.draws.latestFor('zz-test-a')).topNumber, '605204');
     });
   });

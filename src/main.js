@@ -1,3 +1,5 @@
+import os from 'node:os';
+import { randomBytes } from 'node:crypto';
 import pino from 'pino';
 import { ConfigError, loadConfig, loadDotEnv } from './config.js';
 import { createPool } from './db/pool.js';
@@ -8,10 +10,14 @@ import { createFetcher } from './source/fetcher.js';
 import { createPollLatest } from './jobs/poll-latest.js';
 import { createSyncHistory } from './jobs/sync-history.js';
 import { startScheduler } from './jobs/scheduler.js';
+import { createPollPlanner } from './jobs/poll-plan.js';
+import { SCRAPER_LEASE, publishedPause } from './db/leases-repo.js';
 import { createAuth } from './console/auth.js';
 import { createVault } from './lib/security.js';
 
 const SHUTDOWN_TIMEOUT_MS = 20000;
+// the scraping worker renews its lease every ~60 s; a crashed worker is replaced within about 3 min
+const LEASE_TTL_MS = 180_000;
 
 loadDotEnv();
 let config;
@@ -44,8 +50,13 @@ async function main() {
   }
 
   if (config.role !== 'api') {
-    const fetcher = createFetcher({ ...config.scraper, log: log.child({ component: 'fetcher' }) });
+    const { scraper: s } = config;
+    const fetcher = createFetcher({ ...s, log: log.child({ component: 'fetcher' }) });
+    const pause = await publishedPause(repos.leases);
+    if (pause) fetcher.restore(pause); // a pause the source asked for outlives a restart
     const jobLog = log.child({ component: 'jobs' });
+    const holder = `${os.hostname()}:${process.pid}:${randomBytes(3).toString('hex')}`;
+    const lastHistory = (await repos.jobStatus.all()).find((j) => j.job === 'sync-history');
     scheduler = startScheduler({
       jobs: {
         'poll-latest': createPollLatest({ fetcher, repos, log: jobLog }),
@@ -53,12 +64,20 @@ async function main() {
       },
       repos,
       log: jobLog,
-      pollIntervalMs: config.scraper.pollIntervalMs,
-      historyIntervalMs: config.scraper.historyIntervalMs,
+      pollIntervalMs: s.pollIntervalMs,
+      idlePollIntervalMs: s.idlePollIntervalMs,
+      historyIntervalMs: s.historyIntervalMs,
+      historyLastRunAt: lastHistory?.lastStartedAt ?? null,
+      planPoll: createPollPlanner({ repos, hotMs: s.pollIntervalMs, idleMs: s.idlePollIntervalMs }),
+      fetcherState: fetcher.state,
+      lease: {
+        acquire: (state) => repos.leases.acquire(SCRAPER_LEASE, holder, { ttlMs: LEASE_TTL_MS, now: new Date(), state }),
+        release: () => repos.leases.release(SCRAPER_LEASE, holder),
+      },
     });
     log.info(
-      { source: config.scraper.baseUrl, pollIntervalMs: config.scraper.pollIntervalMs, historyIntervalMs: config.scraper.historyIntervalMs },
-      'scraper started',
+      { source: s.baseUrl, holder, pollIntervalMs: s.pollIntervalMs, idlePollIntervalMs: s.idlePollIntervalMs, historyIntervalMs: s.historyIntervalMs },
+      'scraper started: timing follows the draw schedule with random gaps; one worker per database',
     );
   }
 

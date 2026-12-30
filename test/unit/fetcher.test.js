@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createFetcher } from '../../src/source/fetcher.js';
-import { SourceHttpError } from '../../src/source/errors.js';
+import { SourceBlockedError, SourceHttpError } from '../../src/source/errors.js';
 
 /** Fake clock: sleep() advances time instead of waiting. */
 function fakeClock() {
@@ -27,7 +27,8 @@ function scriptedFetch(script) {
   return impl;
 }
 
-const base = { baseUrl: 'https://exphuay.com', userAgent: 'lt-api-bot/1.0', timeoutMs: 15000, retries: 3 };
+// random: () => 0 keeps every jittered wait at its minimum, so expectations are exact
+const base = { baseUrl: 'https://exphuay.com', userAgent: 'lt-api-bot/1.0', timeoutMs: 15000, retries: 3, random: () => 0 };
 
 test('sends the configured User-Agent and HTML accept headers', async () => {
   const clock = fakeClock();
@@ -74,20 +75,79 @@ test('retries 5xx with exponential backoff, then returns the body', async () => 
   assert.equal(fetchImpl.calls.length, 3);
 });
 
-test('honors Retry-After seconds on 429', async () => {
+test('spacing between requests is random: from minDelayMs up to twice that', async () => {
   const clock = fakeClock();
-  const fetchImpl = scriptedFetch([{ status: 429, headers: { 'retry-after': '3' } }, { body: 'ok' }]);
-  const f = createFetcher({ ...base, minDelayMs: 0, fetchImpl, sleep: clock.sleep, now: clock.now });
-  assert.equal(await f.getHtml('/result'), 'ok');
-  assert.deepEqual(clock.sleeps, [3000]);
+  const fetchImpl = scriptedFetch([{ body: 'a' }]);
+  const f = createFetcher({ ...base, minDelayMs: 1500, random: () => 0.5, fetchImpl, sleep: clock.sleep, now: clock.now });
+  await f.getHtml('/a');
+  await f.getHtml('/b');
+  assert.deepEqual(clock.sleeps, [2250]);
 });
 
-test('caps an absurd Retry-After at 60 s', async () => {
+test('429 pauses all fetching for at least Retry-After (no retries) and nothing is sent meanwhile', async () => {
   const clock = fakeClock();
-  const fetchImpl = scriptedFetch([{ status: 429, headers: { 'retry-after': '86400' } }, { body: 'ok' }]);
+  const fetchImpl = scriptedFetch([{ status: 429, headers: { 'retry-after': '7200' } }, { body: 'ok' }]);
   const f = createFetcher({ ...base, minDelayMs: 0, fetchImpl, sleep: clock.sleep, now: clock.now });
-  await f.getHtml('/result');
-  assert.deepEqual(clock.sleeps, [60000]);
+  await assert.rejects(f.getHtml('/result'), (err) => err instanceof SourceBlockedError && err.status === 429 && err.reason === 'rate_limited');
+  assert.equal(fetchImpl.calls.length, 1, 'a rate limit is never retried on the spot');
+  assert.equal(f.state().coolingDownUntil, 7200_000);
+  clock.t += 3600_000;
+  await assert.rejects(f.getHtml('/result'), (err) => err instanceof SourceBlockedError && err.until === 7200_000);
+  assert.equal(fetchImpl.calls.length, 1, 'nothing is sent during the pause');
+  clock.t = 7200_000;
+  assert.equal(await f.getHtml('/result'), 'ok');
+  assert.equal(f.state().coolingDownUntil, null);
+});
+
+test('without Retry-After the pause starts at 15 min and doubles while blocks continue (max 6 h); a success resets it', async () => {
+  const clock = fakeClock();
+  const fetchImpl = scriptedFetch([{ status: 403 }, { status: 403 }, { status: 429, headers: { 'retry-after': '999999' } }, { body: 'ok' }, { status: 403 }]);
+  const f = createFetcher({ ...base, minDelayMs: 0, fetchImpl, sleep: clock.sleep, now: clock.now });
+  const pauses = [];
+  for (let i = 0; i < 3; i += 1) {
+    await assert.rejects(f.getHtml('/x'), SourceBlockedError);
+    pauses.push(f.state().coolingDownUntil - clock.t);
+    clock.t = f.state().coolingDownUntil;
+  }
+  assert.deepEqual(pauses, [15 * 60_000, 30 * 60_000, 6 * 3_600_000]);
+  await f.getHtml('/x');
+  await assert.rejects(f.getHtml('/x'), SourceBlockedError);
+  assert.equal(f.state().coolingDownUntil - clock.t, 15 * 60_000, 'a success resets the streak');
+  assert.equal(f.state().reason, 'forbidden');
+});
+
+test('a Cloudflare challenge counts as a block: we pause, never try to get around it', async () => {
+  for (const step of [{ status: 503, headers: { 'cf-mitigated': 'challenge' } }, { status: 403, body: '<html><title>Just a moment...</title></html>' }]) {
+    const clock = fakeClock();
+    const fetchImpl = scriptedFetch([step]);
+    const f = createFetcher({ ...base, minDelayMs: 0, fetchImpl, sleep: clock.sleep, now: clock.now });
+    await assert.rejects(f.getHtml('/result'), (err) => err instanceof SourceBlockedError && err.reason === 'challenge');
+    assert.equal(fetchImpl.calls.length, 1);
+    assert.equal(f.state().reason, 'challenge');
+  }
+});
+
+test('a pause survives a restart: restore() keeps requests off until it ends', async () => {
+  const clock = fakeClock();
+  const fetchImpl = scriptedFetch([{ body: 'ok' }]);
+  const f = createFetcher({ ...base, minDelayMs: 0, fetchImpl, sleep: clock.sleep, now: clock.now });
+  f.restore({ coolingDownUntil: 900_000, reason: 'rate_limited', status: 429, streak: 2 });
+  await assert.rejects(f.getHtml('/result'), (err) => err instanceof SourceBlockedError && err.until === 900_000);
+  assert.equal(fetchImpl.calls.length, 0);
+  assert.equal(f.state().streak, 2);
+  clock.t = 900_000;
+  assert.equal(await f.getHtml('/result'), 'ok');
+  f.restore({ coolingDownUntil: 100, reason: 'x', status: 429, streak: 1 });
+  assert.equal(f.state().coolingDownUntil, null, 'an old pause is ignored');
+});
+
+test('503 asking to come back much later (Retry-After ≥ 60 s) pauses instead of retrying', async () => {
+  const clock = fakeClock();
+  const fetchImpl = scriptedFetch([{ status: 503, headers: { 'retry-after': '1800' } }]);
+  const f = createFetcher({ ...base, minDelayMs: 0, fetchImpl, sleep: clock.sleep, now: clock.now });
+  await assert.rejects(f.getHtml('/result'), (err) => err instanceof SourceBlockedError && err.reason === 'unavailable');
+  assert.equal(fetchImpl.calls.length, 1);
+  assert.equal(f.state().coolingDownUntil, 1800_000);
 });
 
 test('gives up after the configured retries with SourceHttpError', async () => {

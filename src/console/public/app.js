@@ -2,9 +2,10 @@
 // the UI only hides what a user cannot do.
 import {
   $root, h, nodes, api, session, toast, fail, busy, copy, icon, modal, confirmDialog, revealDialog, secretBox, onSubmit, field,
-  input, formMsg, pageFrame, section, skeleton, empty, errorBox, fill, dropdown, badge, dateTh, dateLongTh, dateTimeTh, int,
-  ago, todayKey, shiftDay, safeHref,
+  input, formMsg, pageFrame, section, skeleton, empty, errorBox, fill, dropdown, badge, dateTh, dateLongTh, dateTimeTh, clockTh, int,
+  ago, inTime, todayKey, shiftDay, safeHref,
 } from './ui.js';
+import { flagFile, flagName } from './flags.js';
 
 const BRAND = 'zeroLotto';
 const S = { me: null };
@@ -36,6 +37,9 @@ session.onAuthError = (err) => {
     case 'password_change_required':
       renderForcePassword();
       return true;
+    case 'mfa_setup_required':
+      renderForceMfa();
+      return true;
     default:
       return false;
   }
@@ -52,6 +56,7 @@ async function boot() {
     return $root.replaceChildren(h('main', { class: 'auth' }, h('div', { class: 'auth-card' }, h('div', { class: 'brand' }, wordmark()), errorBox(err, boot))));
   }
   if (S.me.user.mustChangePassword) return renderForcePassword();
+  if (S.me.user.mfaEnforced && !S.me.user.totpEnabled) return renderForceMfa();
   return route();
 }
 
@@ -94,8 +99,17 @@ function codeInput() {
   return code;
 }
 
-function renderTotp() {
-  const code = codeInput();
+function recoveryInput() {
+  const code = input({ name: 'code', class: 'inp code wide', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', maxlength: 11, required: true, placeholder: 'XXXX-XXXX', 'aria-label': 'รหัสสำรอง' });
+  code.addEventListener('input', () => {
+    code.value = code.value.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 9);
+  });
+  return code;
+}
+
+/** Second sign-in step: the app's 6-digit code, or (phone lost) one recovery code. */
+function renderTotp({ recovery = false } = {}) {
+  const code = recovery ? recoveryInput() : codeInput();
   const form = h('form', { class: 'form', novalidate: true }, code, formMsg(), h('button', { class: 'btn primary block', type: 'submit' }, 'ยืนยัน'));
   onSubmit(form, async (fd) => {
     await api('/login/totp', { method: 'POST', body: { code: String(fd.get('code')).trim() }, quiet: true }).catch((err) => {
@@ -104,13 +118,20 @@ function renderTotp() {
     });
     await boot();
   });
-  code.addEventListener('input', () => {
-    if (code.value.length === 6) form.requestSubmit();
-  });
+  if (!recovery) {
+    code.addEventListener('input', () => {
+      if (code.value.length === 6) form.requestSubmit();
+    });
+  }
   authCard('ยืนยันตัวตน 2 ขั้นตอน',
-    h('p', { class: 'note', text: 'ใส่รหัส 6 หลักจากแอป Authenticator ในมือถือของคุณ' }),
+    h('p', { class: 'note', text: recovery
+      ? 'ใส่รหัสสำรอง 8 ตัวที่เก็บไว้ตอนเปิด 2FA แต่ละรหัสใช้ได้ครั้งเดียว'
+      : 'ใส่รหัส 6 หลักจากแอป Authenticator ในมือถือของคุณ' }),
     form,
-    h('button', { class: 'linkbtn', type: 'button', on: { click: logout } }, 'ใช้บัญชีอื่น'));
+    h('div', { class: 'auth-links' },
+      h('button', { class: 'linkbtn', type: 'button', on: { click: () => renderTotp({ recovery: !recovery }) } },
+        recovery ? 'ใช้รหัสจากแอปแทน' : 'ไม่มีมือถือ? ใช้รหัสสำรอง'),
+      h('button', { class: 'linkbtn', type: 'button', on: { click: logout } }, 'ใช้บัญชีอื่น')));
   code.focus();
 }
 
@@ -138,6 +159,43 @@ function renderForcePassword() {
     h('button', { class: 'linkbtn', type: 'button', on: { click: logout } }, 'ออกจากระบบ'));
 }
 
+/** Admin accounts must turn on 2FA before anything else (REQUIRE_ADMIN_2FA). */
+function renderForceMfa() {
+  authCard('เปิดใช้ 2FA ก่อนเริ่มใช้งาน',
+    h('p', { class: 'note', text: 'บัญชี admin แก้ผลหวย สร้าง API key และจัดการทีมได้ จึงต้องยืนยันตัวตน 2 ขั้นตอน ถ้ารหัสผ่านรั่ว คนอื่นก็ยังเข้าไม่ได้' }),
+    totpSetup(async (codes) => {
+      await refreshMe();
+      recoveryCodesDialog(codes, () => route());
+    }),
+    h('button', { class: 'linkbtn', type: 'button', on: { click: logout } }, 'ออกจากระบบ'));
+}
+
+/** The ten recovery codes, shown once. Closing needs a deliberate click. */
+function recoveryCodesDialog(codes, onClose = null) {
+  const text = codes.join('\n');
+  const copyBtn = h('button', {
+    class: 'btn primary', type: 'button', autofocus: true,
+    on: {
+      click: async () => {
+        if (!(await copy(text))) return;
+        copyBtn.textContent = 'คัดลอกแล้ว';
+        setTimeout(() => { copyBtn.textContent = 'คัดลอกทั้งหมด'; }, 2000);
+      },
+    },
+  }, 'คัดลอกทั้งหมด');
+  const m = modal({
+    title: 'รหัสสำรอง 2FA',
+    dismissable: false,
+    content: h('div', { class: 'stack' },
+      h('p', { class: 'note', text: 'ถ้ามือถือหายหรือเปลี่ยนเครื่อง ใช้รหัสเหล่านี้แทนรหัสจากแอปได้ รหัสละ 1 ครั้ง' }),
+      h('ol', { class: 'codes', 'aria-label': 'รหัสสำรอง' }, codes.map((c) => h('li', null, h('code', { text: c })))),
+      h('div', { class: 'callout warn', text: 'แสดงครั้งเดียว เก็บไว้ในที่ปลอดภัย เช่น password manager หรือพิมพ์เก็บไว้ อย่าเก็บไว้ในเครื่องเดียวกับแอป Authenticator' })),
+    actions: [h('button', { class: 'btn', type: 'button', on: { click: () => m.close() } }, 'เก็บไว้แล้ว ปิดหน้าต่าง'), copyBtn],
+  });
+  if (onClose) m.dlg.addEventListener('close', () => onClose());
+  return m;
+}
+
 // ---------- shell ----------
 
 // [path, label, icon, section, adminOnly]
@@ -145,6 +203,7 @@ const NAV = [
   ['/', 'ภาพรวม', 'dashboard', 'main'],
   ['/results', 'ผลหวย', 'ticket', 'main'],
   ['/lotteries', 'หวยทั้งหมด', 'grid', 'main'],
+  ['/corrections', 'การแก้ไขผล', 'history', 'main'],
   ['/keys', 'API keys', 'key', 'connect'],
   ['/scraper', 'ตัวดึงข้อมูล', 'activity', 'system'],
   ['/users', 'ผู้ใช้', 'users', 'system', true],
@@ -246,6 +305,7 @@ const ROUTES = [
   ['/results', resultsPage],
   ['/lotteries', lotteriesPage],
   ['/lotteries/:slug', lotteryPage],
+  ['/corrections', correctionsPage],
   ['/keys', keysPage],
   ['/scraper', scraperPage],
   ['/users', (ctx) => (isAdmin() ? usersPage(ctx) : go('/'))],
@@ -283,6 +343,16 @@ window.addEventListener('hashchange', route);
 // ---------- shared pieces ----------
 
 const fact = (label, value) => h('span', null, `${label} `, h('strong', { text: value }));
+const swatch = () => h('span', { class: 'swatch', 'aria-hidden': 'true' });
+/** A lottery type: colored square + its Thai name (the name, not the color, carries the meaning). */
+const typeTag = (type, name) => h('span', { class: 'ttag', 'data-type': type }, swatch(), h('span', { text: name }));
+/** The lottery's country flag (flag-icons SVG), or nothing when the source names no known country. */
+function flagImg(flag, { large = false } = {}) {
+  const file = flagFile(flag);
+  if (!file) return null;
+  const name = flagName(flag);
+  return h('img', { class: `flag${large ? ' lg' : ''}`, src: `/admin/assets/${file}`, alt: name, title: name, width: large ? 32 : 20, height: large ? 24 : 15, decoding: 'async' });
+}
 const kvList = (pairs) => h('dl', { class: 'kv' }, pairs.filter(Boolean).map(([k, v]) => [h('dt', { text: k }), h('dd', null, v)]));
 
 function numbers(r, { large = false, top2 = false } = {}) {
@@ -295,30 +365,34 @@ function resultRow(r, { showDate = false, fresh = false } = {}) {
   const meta = [showDate ? dateTh(r.drawDate) : null, r.drawTime ? `ออกผล ${r.drawTime} น.` : null].filter(Boolean).join(' · ');
   return h('li', { class: `res-row${fresh ? ' is-new' : ''}` },
     h('div', { class: 'res-name' },
-      h('a', { href: `#/lotteries/${encodeURIComponent(r.slug)}`, text: r.name }),
+      h('a', { href: `#/lotteries/${encodeURIComponent(r.slug)}` }, flagImg(r.flag), h('span', { text: r.name })),
       meta ? h('span', { class: 'res-meta', text: meta }) : null),
     numbers(r));
 }
 
-/** Results grouped by lottery type, in the source's group order. */
-function resultsList(results, { fresh = new Set(), showDate = false } = {}) {
+/** [type, rows] pairs in the source's group order. */
+function groupByType(results) {
   const groups = new Map();
   for (const r of results) {
     if (!groups.has(r.type)) groups.set(r.type, []);
     groups.get(r.type).push(r);
   }
-  return [...groups.entries()]
-    .sort(([a], [b]) => (TYPE_ORDER.get(a) ?? 99) - (TYPE_ORDER.get(b) ?? 99))
-    .map(([, rows]) => h('div', { class: 'res-group' },
-      h('div', { class: 'res-group-head' }, h('span', { text: rows[0].typeName }), h('span', { class: 'count', text: `· ${int(rows.length)} หวย` })),
+  return [...groups.entries()].sort(([a], [b]) => (TYPE_ORDER.get(a) ?? 99) - (TYPE_ORDER.get(b) ?? 99));
+}
+
+/** Results grouped by lottery type, each group on a band of its type's color. */
+function resultsList(results, { fresh = new Set(), showDate = false } = {}) {
+  return groupByType(results)
+    .map(([type, rows]) => h('div', { class: 'res-group', 'data-type': type, id: `g-${type}` },
+      h('div', { class: 'res-group-head' }, swatch(), h('span', { text: rows[0].typeName }), h('span', { class: 'count', text: `· ${int(rows.length)} หวย` })),
       h('ul', { class: 'res' }, rows.map((r) => resultRow(r, { showDate, fresh: fresh.has(r.slug) })))));
 }
 
 function typeChips(selected, onPick, counts = null) {
   return h('div', { class: 'chips', role: 'group', 'aria-label': 'ประเภทหวย' },
     [['', 'ทั้งหมด'], ...TYPES].map(([t, label]) => h('button', {
-      class: 'chip', type: 'button', 'aria-pressed': String(selected === t), on: { click: () => onPick(t) },
-    }, label, counts && t && counts.get(t) != null ? h('span', { class: 'count', text: int(counts.get(t)) }) : null)));
+      class: 'chip', type: 'button', 'data-type': t || null, 'aria-pressed': String(selected === t), on: { click: () => onPick(t) },
+    }, t ? swatch() : null, label, counts && t && counts.get(t) != null ? h('span', { class: 'count', text: int(counts.get(t)) }) : null)));
 }
 
 function searchBox(placeholder, onInput) {
@@ -350,6 +424,88 @@ function openError(job) {
   return h('p', { class: 'callout err' }, `ข้อผิดพลาดล่าสุด ${dateTimeTh(job.lastErrorAt)}: `, h('span', { class: 'mono', text: job.lastError ?? '' }));
 }
 
+// ---------- corrections: shared pieces ----------
+
+const pairText = (top, bottom) => `${top} · ล่าง ${bottom}`;
+/** "999999 · ล่าง 11 → 605203 · ล่าง 01": the old value struck through, the new one strong. */
+const change = (oldTop, oldBottom, newTop, newBottom) => h('span', { class: 'chg' },
+  h('s', { text: pairText(oldTop, oldBottom) }), icon('arrow'), h('strong', { text: pairText(newTop, newBottom) }));
+const ORIGIN = { source: 'เว็บต้นทางแก้', manual: 'แก้และล็อกโดยทีม', unlock: 'ปลดล็อก กลับไปใช้ผลต้นทาง' };
+const originText = (r) => (r.origin === 'source' ? ORIGIN.source : `${ORIGIN[r.origin] ?? r.origin}${r.actorLabel ? ` · ${r.actorLabel}` : ''}`);
+
+/** Status of one stored draw: locked by the team, corrected afterwards, or out of step with the source. */
+function drawBadges(d) {
+  return h('span', { class: 'badges' }, nodes(
+    d.locked ? h('span', { class: 'badge b-info', title: [d.lockedBy, d.lockedReason].filter(Boolean).join(' · ') || null }, 'ล็อกไว้') : null,
+    d.locked && d.sourceTop ? badge('err', 'ต้นทางไม่ตรง') : null,
+    d.revision > 1 ? badge('wait', `แก้ไข ${int(d.revision - 1)} ครั้ง`) : null));
+}
+
+const digits = (name, label, maxlength, value = '') => {
+  const el = input({ name, inputmode: 'numeric', maxlength, required: true, value, class: 'inp num', 'aria-label': label });
+  el.addEventListener('input', () => { el.value = el.value.replace(/\D/g, '').slice(0, maxlength); });
+  return field(label, el);
+};
+const reasonField = () => field('เหตุผล (จำเป็น)', h('textarea', { class: 'inp prose', name: 'reason', rows: 2, maxlength: 500, required: true, placeholder: 'เช่น ตรวจกับประกาศทางการแล้ว ต้นทางลงเลขผิด' }),
+  'บันทึกไว้ในประวัติการแก้ไขและบันทึกการเปลี่ยนแปลง');
+
+/** Admin: set the right numbers for one draw and lock them (also adds a draw the source never published). */
+function overrideDialog({ lottery, draw = null, onDone }) {
+  const dateInput = draw ? null : input({ name: 'date', type: 'date', required: true, value: todayKey(), max: todayKey() });
+  const form = h('form', { class: 'form', novalidate: true },
+    draw ? h('p', { class: 'note' }, 'ผลในระบบตอนนี้: ', h('strong', { class: 'num', text: pairText(draw.number, draw.bottom2) })) : field('งวดวันที่', dateInput),
+    h('div', { class: 'row fields' }, digits('top', 'ผลรางวัล', 16, draw?.number ?? ''), digits('bottom', '2 ตัวล่าง', 8, draw?.bottom2 ?? '')),
+    reasonField(),
+    h('p', { class: 'callout', text: 'บันทึกแล้วผลนี้จะถูกล็อก ตัวดึงข้อมูลจะไม่เขียนทับจนกว่าจะปลดล็อก ถ้าเว็บต้นทางยังแสดงเลขอื่น ระบบจะขึ้นเตือนว่าไม่ตรงกัน' }),
+    formMsg(),
+    h('div', { class: 'modal-foot' },
+      h('button', { class: 'btn', type: 'button', on: { click: () => m.close() } }, 'ยกเลิก'),
+      h('button', { class: 'btn primary', type: 'submit' }, icon('lock'), 'บันทึกและล็อก')));
+  const m = modal({ title: draw ? `แก้ผล ${lottery.name} งวด ${dateTh(draw.drawDate)}` : `เพิ่มหรือแก้ผล ${lottery.name}`, content: form });
+  onSubmit(form, async (fd) => {
+    const date = draw?.drawDate ?? String(fd.get('date'));
+    if (!isYmd(date)) throw new Error('เลือกงวดวันที่');
+    const body = { top: String(fd.get('top')), bottom: String(fd.get('bottom')), reason: String(fd.get('reason')).trim() };
+    if (!body.top || !body.bottom) throw new Error('ใส่ผลรางวัลและ 2 ตัวล่าง');
+    if (body.reason.length < 3) throw new Error('ใส่เหตุผลอย่างน้อย 3 ตัวอักษร');
+    await api(`/draws/${encodeURIComponent(lottery.slug)}/${date}/override`, { method: 'POST', body });
+    m.close();
+    toast('บันทึกและล็อกผลแล้ว API แสดงผลใหม่ภายใน 1 นาที');
+    await onDone?.();
+  });
+  (dateInput ?? form.querySelector('input[name=top]')).focus();
+}
+
+/** Admin: follow the source again; its current value (if different) is applied at once. */
+function unlockDialog({ lottery, draw, onDone }) {
+  const what = draw.sourceTop
+    ? h('p', { class: 'note' }, 'ผลจะเปลี่ยนเป็นค่าของเว็บต้นทางทันที: ', change(draw.number, draw.bottom2, draw.sourceTop, draw.sourceBottom ?? draw.bottom2))
+    : h('p', { class: 'note', text: 'เว็บต้นทางแสดงผลตรงกับที่ล็อกไว้ ผลจะเหมือนเดิม และระบบจะอัปเดตตามต้นทางอีกครั้งถ้ามีการแก้' });
+  const form = h('form', { class: 'form', novalidate: true }, what, reasonField(), formMsg(),
+    h('div', { class: 'modal-foot' },
+      h('button', { class: 'btn', type: 'button', on: { click: () => m.close() } }, 'ยกเลิก'),
+      h('button', { class: 'btn primary', type: 'submit' }, icon('unlock'), 'ปลดล็อก')));
+  const m = modal({ title: `ปลดล็อกผล ${lottery.name} งวด ${dateTh(draw.drawDate)}`, content: form });
+  onSubmit(form, async (fd) => {
+    const reason = String(fd.get('reason')).trim();
+    if (reason.length < 3) throw new Error('ใส่เหตุผลอย่างน้อย 3 ตัวอักษร');
+    await api(`/draws/${encodeURIComponent(lottery.slug)}/${draw.drawDate}/unlock`, { method: 'POST', body: { reason } });
+    m.close();
+    toast('ปลดล็อกแล้ว ระบบกลับไปใช้ผลจากเว็บต้นทาง');
+    await onDone?.();
+  });
+  form.querySelector('textarea').focus();
+}
+
+/** One draw's change history, newest first (shown inline under its row). */
+function revisionList(revisions) {
+  if (!revisions.length) return h('p', { class: 'muted small', text: 'ยังไม่เคยเปลี่ยนตัวเลข (ล็อกไว้ด้วยค่าเดิม)' });
+  return h('ol', { class: 'revs' }, revisions.map((r) => h('li', null,
+    h('span', { class: 'revs-when', text: dateTimeTh(r.at) }),
+    change(r.oldTop, r.oldBottom, r.newTop, r.newBottom),
+    h('span', { class: 't-sub', text: [originText(r), r.reason ? `เหตุผล: ${r.reason}` : null].filter(Boolean).join(' · ') }))));
+}
+
 const apiExample = (path, key = 'lt_ใส่ API key') => `curl -H "x-api-key: ${key}" \\\n  ${location.origin}${path}`;
 
 // ---------- overview ----------
@@ -357,6 +513,7 @@ const apiExample = (path, key = 'lt_ใส่ API key') => `curl -H "x-api-key: 
 function overviewPage(ctx) {
   const healthSlot = h('div', null, skeleton(1));
   const todaySlot = h('div', null, skeleton(4));
+  const correctionsSlot = h('div');
   const live = h('span', { class: 'live on' }, h('i', { 'aria-hidden': 'true' }), 'อัปเดตเองทุก 30 วินาที');
   const seen = new Set();
   let first = true;
@@ -366,6 +523,7 @@ function overviewPage(ctx) {
     actions: isAdmin() ? h('button', { class: 'btn primary', type: 'button', on: { click: () => createKeyDialog(() => go('/keys')) } }, icon('plus'), 'สร้าง API key') : null,
   },
   section({ title: 'สถานะระบบ' }, healthSlot),
+  correctionsSlot,
   section({ title: 'ผลวันนี้', aside: live, flush: true }, todaySlot)));
 
   const load = async (refresh = false) => {
@@ -387,9 +545,22 @@ function overviewPage(ctx) {
           fact('ประวัติย้อนหลังครบ', `${int(data.counts.historySynced)}/${int(data.counts.lotteries)} หวย`),
           fact('ผลในระบบ', `${int(data.counts.draws)} งวด`),
           fact('API key ที่ใช้งาน', int(data.counts.keysActive)),
-          fact('เรียก API แล้ว', `${int(data.counts.requests)} ครั้ง`))));
+          fact('เรียก API แล้ว', `${int(data.counts.requests)} ครั้ง`)),
+        data.conflicts.length ? conflictsCallout(data.conflicts) : null));
+      correctionsSlot.replaceChildren(...nodes(data.corrections.length ? section({
+        title: 'ผลที่ถูกแก้ไขล่าสุด', sub: '7 วันที่ผ่านมา', aside: h('a', { href: '#/corrections' }, 'ดูทั้งหมด'),
+      }, h('ul', { class: 'revs' }, data.corrections.map((r) => h('li', null,
+        h('a', { href: `#/lotteries/${encodeURIComponent(r.slug)}` }, flagImg(r.flag), h('span', { text: `${r.name} · ${dateTh(r.drawDate)}` })),
+        change(r.oldTop, r.oldBottom, r.newTop, r.newBottom),
+        h('span', { class: 't-sub', text: `${originText(r)} · ${ago(r.at)}` }))))) : null));
+      const jump = (type) => document.getElementById(`g-${type}`)?.scrollIntoView({
+        block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+      });
       todaySlot.replaceChildren(...nodes(data.today.length
-        ? resultsList(data.today, { fresh })
+        ? [h('div', { class: 'chips legend', role: 'group', 'aria-label': 'ไปที่ประเภท' },
+          groupByType(data.today).map(([type, rows]) => h('button', { class: 'chip', type: 'button', 'data-type': type, on: { click: () => jump(type) } },
+            swatch(), rows[0].typeName, h('span', { class: 'count', text: int(rows.length) })))),
+        resultsList(data.today, { fresh })]
         : empty('ยังไม่มีผลของวันนี้', 'ผลจะขึ้นที่นี่เองเมื่อหวยแต่ละตัวออก ไม่ต้องรีเฟรชหน้า')));
     } catch (err) {
       if (!err.handled && !refresh) healthSlot.replaceChildren(errorBox(err, () => load()));
@@ -460,8 +631,8 @@ function lotteriesPage(ctx) {
     slot.replaceChildren(...nodes(rows.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
       h('thead', null, h('tr', null, ['หวย', 'ประเภท', 'ออกผล', 'งวดล่าสุด', 'ผลในระบบ', 'ประวัติย้อนหลัง', 'ต้นทาง'].map((c, i) => h('th', { class: [i === 4 ? 'r' : '', [1, 4, 6].includes(i) ? 'hide-sm' : ''].join(' ').trim() || null, scope: 'col', text: c })))),
       h('tbody', null, rows.map((l) => h('tr', { class: l.isActive ? null : 'is-off' },
-        h('td', { class: 't-name' }, h('a', { href: `#/lotteries/${encodeURIComponent(l.slug)}`, text: l.name }), h('span', { class: 't-sub mono', text: l.slug })),
-        h('td', { class: 'hide-sm', text: l.typeName }),
+        h('td', { class: 't-name' }, h('a', { href: `#/lotteries/${encodeURIComponent(l.slug)}` }, flagImg(l.flag), h('span', { text: l.name })), h('span', { class: 't-sub mono indent', text: l.slug })),
+        h('td', { class: 'hide-sm' }, typeTag(l.type, l.typeName)),
         h('td', { class: 'nowrap', text: l.drawTime ? `${l.drawTime} น.` : '–' }),
         h('td', { class: 'nowrap', text: dateTh(l.lastDrawDate) }),
         h('td', { class: 'r num hide-sm', text: int(l.draws) }),
@@ -499,38 +670,153 @@ async function lotteryPage(ctx) {
   if (!ctx.alive()) return;
   const historySlot = h('div', null, skeleton(6));
   const apiPath = `/v1/lotteries/${lottery.slug}/results`;
-  renderShell(ctx, pageFrame({ title: lottery.name, sub: lottery.typeName, crumb: back },
+  const reload = () => route();
+  const addResult = isAdmin()
+    ? h('button', { class: 'btn sm', type: 'button', on: { click: () => overrideDialog({ lottery, onDone: reload }) } }, icon('edit'), 'เพิ่ม/แก้ผลงวดอื่น')
+    : null;
+  // the newest draw sits on a field of the lottery's type color
+  const latestSection = section({ title: 'งวดล่าสุด', aside: lottery.latest ? dateLongTh(lottery.latest.drawDate) : null },
+    lottery.latest
+      ? h('div', { class: 'latest' }, numbers(lottery.latest, { large: true, top2: true }))
+      : empty('ยังไม่มีผลในระบบ', 'ผลจะขึ้นเมื่อดึงข้อมูลของหวยนี้ได้'));
+  latestSection.classList.add('typed');
+  latestSection.dataset.type = lottery.type;
+  renderShell(ctx, pageFrame({ title: [flagImg(lottery.flag, { large: true }), lottery.name], tab: lottery.name, crumb: back },
     h('div', { class: 'split' },
-      section({ title: 'งวดล่าสุด', aside: lottery.latest ? dateLongTh(lottery.latest.drawDate) : null },
-        lottery.latest
-          ? h('div', { class: 'latest' }, numbers(lottery.latest, { large: true, top2: true }))
-          : empty('ยังไม่มีผลในระบบ', 'ผลจะขึ้นเมื่อดึงข้อมูลของหวยนี้ได้')),
+      latestSection,
       section({ title: 'ข้อมูลหวย' }, kvList([
-        ['ประเภท', lottery.typeName],
+        ['ประเภท', typeTag(lottery.type, lottery.typeName)],
+        flagName(lottery.flag) ? ['ประเทศ', h('span', { class: 'flagged' }, flagImg(lottery.flag), h('span', { text: flagName(lottery.flag) }))] : null,
         ['เวลาออกผล', lottery.drawTime ? `${lottery.drawTime} น. (เวลาไทย)` : '–'],
         ['slug', h('span', { class: 'mono', text: lottery.slug })],
         ['ต้นทาง', lottery.isActive ? badge('ok', 'เปิด') : badge('idle', 'ปิดชั่วคราว')],
         ['ประวัติย้อนหลัง', lottery.historySynced ? badge('ok', 'ดึงครบแล้ว') : badge('wait', 'กำลังดึง')],
         lottery.sourceUrl ? ['เว็บผลอ้างอิง', h('a', { href: safeHref(lottery.sourceUrl), target: '_blank', rel: 'noopener noreferrer' }, 'เปิดเว็บ ', icon('external'))] : null,
       ]))),
-    section({ title: 'ผลย้อนหลัง', flush: true }, historySlot),
+    section({ title: 'ผลย้อนหลัง', flush: true, aside: addResult }, historySlot),
     section({ title: 'เรียกผลหวยนี้ผ่าน API' },
       h('pre', { class: 'code', text: apiExample(apiPath) }),
       h('div', { class: 'row' },
         h('button', { class: 'btn sm', type: 'button', on: { click: () => copy(`${location.origin}${apiPath}`) } }, icon('copy'), 'คัดลอก URL'),
         h('a', { class: 'btn sm quiet', href: '/docs', target: '_blank', rel: 'noopener' }, 'เอกสาร API ', icon('external'))))));
 
+  const cols = 7;
+  const hasHistory = (d) => d.revision > 1 || d.locked;
+  const editBtn = (d, { label = true } = {}) => {
+    const text = `แก้ผลงวด ${dateTh(d.drawDate)}`;
+    return h('button', {
+      class: `btn sm quiet${label ? '' : ' icon-only'}`, type: 'button', title: text, 'aria-label': label ? null : text,
+      on: { click: () => overrideDialog({ lottery, draw: d, onDone: reload }) },
+    }, icon('edit'), label ? 'แก้ผล' : null);
+  };
+  const unlockBtn = (d) => h('button', { class: 'btn sm quiet', type: 'button', on: { click: () => unlockDialog({ lottery, draw: d, onDone: reload }) } }, icon('unlock'), 'ปลดล็อก');
+
+  /** Open a panel under the row: lock details and change history; on phones also the row's actions. */
+  const togglePanel = async (row, d) => {
+    const toggles = row.querySelectorAll('[aria-expanded]');
+    if (row.nextElementSibling?.classList.contains('hist-row')) {
+      row.nextElementSibling.remove();
+      for (const t of toggles) t.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    for (const t of toggles) t.setAttribute('aria-expanded', 'true');
+    const acts = isAdmin() ? h('div', { class: 'row show-sm' }, editBtn(d), d.locked ? unlockBtn(d) : null) : null;
+    const cell = h('td', { colspan: cols });
+    row.after(h('tr', { class: 'hist-row' }, cell));
+    if (!hasHistory(d)) return cell.replaceChildren(...nodes(acts));
+    cell.replaceChildren(...nodes(acts, h('p', { class: 'muted small', text: 'กำลังโหลด…' })));
+    try {
+      const { data: detail } = await api(`/draws/${encodeURIComponent(slug)}/${d.drawDate}`);
+      cell.replaceChildren(...nodes(
+        acts,
+        detail.locked ? h('p', { class: 'small' }, 'ล็อกโดย ', h('strong', { text: detail.lockedBy ?? '–' }), ` เมื่อ ${dateTimeTh(detail.lockedAt)}`,
+          detail.lockedReason ? ` · เหตุผล: ${detail.lockedReason}` : '') : null,
+        revisionList(detail.revisions)));
+    } catch (err) {
+      cell.replaceChildren(...nodes(acts, h('p', { class: 'callout err', text: err.message })));
+    }
+    return undefined;
+  };
+  const rowActions = (d, row) => {
+    const wide = [];
+    if (hasHistory(d)) wide.push(h('button', { class: 'btn sm quiet', type: 'button', 'aria-expanded': 'false', on: { click: () => togglePanel(row, d) } }, icon('history'), 'ประวัติ'));
+    if (isAdmin()) {
+      wide.push(editBtn(d, { label: hasHistory(d) }));
+      if (d.locked) wide.push(unlockBtn(d));
+    }
+    const narrow = isAdmin() || hasHistory(d)
+      ? h('button', { class: 'btn sm quiet icon-only show-sm expander', type: 'button', 'aria-expanded': 'false', 'aria-label': `รายละเอียดงวด ${dateTh(d.drawDate)}`, on: { click: () => togglePanel(row, d) } }, icon('right'))
+      : null;
+    return nodes(h('div', { class: 'row-actions hide-sm' }, wide), narrow);
+  };
   fill(historySlot, () => api(`/lotteries/${encodeURIComponent(slug)}/results?page=${page}&limit=30`), ({ data }) => (data.items.length ? [
     h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
-      h('thead', null, h('tr', null, ['งวดวันที่', 'ผลรางวัล', '3 ตัวบน', '2 ตัวบน', '2 ตัวล่าง'].map((c) => h('th', { scope: 'col', text: c })))),
-      h('tbody', null, data.items.map((d) => h('tr', null,
-        h('td', { class: 'nowrap', text: dateTh(d.drawDate) }),
-        h('td', { class: 'numcell main', text: d.number }),
-        h('td', { class: 'numcell', text: d.top3 }),
-        h('td', { class: 'numcell', text: d.top2 }),
-        h('td', { class: 'numcell', text: d.bottom2 })))))),
+      h('thead', null, h('tr', null, ['งวดวันที่', 'ผลรางวัล', '3 ตัวบน', '2 ตัวบน', '2 ตัวล่าง', 'สถานะ', ''].map((c, i) => h('th', { scope: 'col', class: [2, 3, 5].includes(i) ? 'hide-sm' : null, text: c })))),
+      h('tbody', null, data.items.map((d) => {
+        const narrowBadges = drawBadges(d);
+        narrowBadges.classList.add('show-sm');
+        const row = h('tr', { class: d.locked && d.sourceTop ? 'is-conflict' : null },
+          h('td', null, h('span', { class: 'nowrap', text: dateTh(d.drawDate) }), narrowBadges),
+          h('td', { class: 'numcell main', text: d.number }),
+          h('td', { class: 'numcell hide-sm', text: d.top3 }),
+          h('td', { class: 'numcell hide-sm', text: d.top2 }),
+          h('td', { class: 'numcell', text: d.bottom2 }),
+          h('td', { class: 'hide-sm' }, drawBadges(d)));
+        row.append(h('td', { class: 'r' }, rowActions(d, row)));
+        return row;
+      })))),
     pager({ page: data.page, totalPages: data.totalPages, total: data.total, unit: 'งวด', onPage: (p) => go(withQuery(`/lotteries/${slug}`, { page: p })) }),
   ] : empty('ยังไม่มีผลย้อนหลัง', 'ระบบจะดึงประวัติของหวยนี้ให้เองในเบื้องหลัง')));
+}
+
+// ---------- corrections ----------
+
+function conflictsCallout(conflicts, { onUnlock = null } = {}) {
+  return h('div', { class: 'callout err' },
+    h('strong', { text: `ผลที่ล็อกไว้ไม่ตรงกับเว็บต้นทาง ${int(conflicts.length)} งวด` }),
+    h('span', { text: 'API ยังส่งค่าที่ทีมล็อกไว้ ตรวจกับประกาศทางการแล้วเลือก: คงไว้ (ไม่ต้องทำอะไร) หรือปลดล็อกเพื่อใช้ค่าของต้นทาง' }),
+    h('ul', { class: 'conflicts' }, conflicts.map((c) => h('li', null,
+      h('a', { href: `#/lotteries/${encodeURIComponent(c.slug)}` }, flagImg(c.flag), h('span', { text: `${c.name} · ${dateTh(c.drawDate)}` })),
+      h('span', { class: 'conflict-vals' },
+        h('span', null, 'ล็อกไว้ ', h('strong', { class: 'num', text: pairText(c.number, c.bottom2) })),
+        h('span', null, 'ต้นทาง ', h('strong', { class: 'num', text: pairText(c.sourceTop, c.sourceBottom ?? c.bottom2) }))),
+      onUnlock ? h('button', { class: 'btn sm', type: 'button', on: { click: () => onUnlock(c) } }, icon('unlock'), 'ใช้ค่าของต้นทาง') : null))));
+}
+
+function correctionsPage(ctx) {
+  const page = Math.max(1, Number.parseInt(ctx.query.get('page'), 10) || 1);
+  const conflictSlot = h('div');
+  const slot = h('div', null, skeleton(6));
+  renderShell(ctx, pageFrame({ title: 'การแก้ไขผล', sub: 'ทุกครั้งที่ตัวเลขเปลี่ยนหลังประกาศ' },
+    conflictSlot,
+    section({ title: 'ประวัติการแก้ไข', flush: true }, slot)));
+  const loadConflicts = () => api('/conflicts').then(({ data }) => {
+    if (!ctx.alive()) return;
+    conflictSlot.replaceChildren(...nodes(data.length ? conflictsCallout(data, {
+      onUnlock: isAdmin() ? (c) => unlockDialog({
+        lottery: { slug: c.slug, name: c.name },
+        draw: { drawDate: c.drawDate, number: c.number, bottom2: c.bottom2, sourceTop: c.sourceTop, sourceBottom: c.sourceBottom },
+        onDone: () => route(),
+      }) : null,
+    }) : null));
+  }).catch(() => {});
+  loadConflicts();
+  fill(slot, () => api(`/corrections?page=${page}&limit=50`), ({ data, meta }) => (data.length ? [
+    // phones: one stacked item per change (the change itself must stay on screen)
+    h('ul', { class: 'revs only-narrow pad' }, data.map((r) => h('li', null,
+      h('a', { href: `#/lotteries/${encodeURIComponent(r.slug)}` }, flagImg(r.flag), h('span', { text: `${r.name} · ${dateTh(r.drawDate)}` })),
+      change(r.oldTop, r.oldBottom, r.newTop, r.newBottom),
+      h('span', { class: 't-sub', text: [dateTimeTh(r.at), originText(r), r.reason ? `เหตุผล: ${r.reason}` : null].filter(Boolean).join(' · ') })))),
+    h('div', { class: 'table-wrap only-wide' }, h('table', { class: 'table' },
+      h('thead', null, h('tr', null, ['เวลา', 'หวย', 'งวด', 'การเปลี่ยนแปลง', 'โดย'].map((c, i) => h('th', { scope: 'col', class: i === 4 ? 'hide-sm' : null, text: c })))),
+      h('tbody', null, data.map((r) => h('tr', null,
+        h('td', { class: 'nowrap', text: dateTimeTh(r.at) }),
+        h('td', { class: 't-name' }, h('a', { href: `#/lotteries/${encodeURIComponent(r.slug)}` }, flagImg(r.flag), h('span', { text: r.name }))),
+        h('td', { class: 'nowrap', text: dateTh(r.drawDate) }),
+        h('td', null, change(r.oldTop, r.oldBottom, r.newTop, r.newBottom), r.reason ? h('span', { class: 't-sub', text: `เหตุผล: ${r.reason}` }) : null),
+        h('td', { class: 'hide-sm', text: originText(r) })))))),
+    pager({ page: meta.page, totalPages: meta.totalPages, total: meta.total, unit: 'ครั้ง', onPage: (p) => go(withQuery('/corrections', { page: p })) }),
+  ] : empty('ยังไม่มีการแก้ไขผล', 'ถ้าเว็บต้นทางแก้เลขหลังประกาศ หรือทีมแก้ผลเอง รายการจะขึ้นที่นี่ พร้อมเลขเดิม เลขใหม่ และเหตุผล')));
 }
 
 // ---------- API keys ----------
@@ -655,8 +941,46 @@ function keysPage(ctx) {
 
 // ---------- scraper ----------
 
-const POLL_STATS = (st) => (st ? `พบ ${int(st.draws)} ผล · ใหม่ ${int(st.inserted)} · แก้ไข ${int(st.updated)}${st.skipped ? ` · ยังไม่ครบ (ข้าม) ${int(st.skipped)}` : ''}` : '–');
-const HISTORY_STATS = (st) => (st ? `${int(st.lotteries)} หวย · ${int(st.pages)} หน้า · ผลใหม่ ${int(st.inserted)} · แก้ไข ${int(st.updated)} · ผิดพลาด ${int(st.errors?.length ?? st.errors ?? 0)}` : '–');
+const POLL_STATS = (st) => (st ? `พบ ${int(st.draws)} ผล · ใหม่ ${int(st.inserted)}${st.corrected ? ` · ต้นทางแก้ผล ${int(st.corrected)}` : ''}${st.skipped ? ` · ยังไม่ครบ (ข้าม) ${int(st.skipped)}` : ''}` : '–');
+const HISTORY_STATS = (st) => (st ? `${int(st.lotteries)} หวย · ${int(st.pages)} หน้า · ผลใหม่ ${int(st.inserted)} · ต้นทางแก้ผล ${int(st.corrected ?? 0)} · ผิดพลาด ${int(st.errors?.length ?? st.errors ?? 0)}` : '–');
+
+const PAUSE_REASON = {
+  rate_limited: 'เว็บต้นทางแจ้งว่าเรียกถี่เกินไป (HTTP 429)',
+  forbidden: 'เว็บต้นทางปฏิเสธการเข้าถึง (HTTP 403)',
+  challenge: 'เว็บต้นทางขึ้นหน้าตรวจสอบบอท (Cloudflare)',
+  unavailable: 'เว็บต้นทางขอให้กลับมาทีหลัง (HTTP 503)',
+};
+
+/** Who fetches from the source right now and what it is doing (published by the worker's heartbeat). */
+function workerState(sc, source, lastPollAgeSec) {
+  if (!sc?.active && lastPollAgeSec !== null && lastPollAgeSec <= source.staleAfterSec) {
+    return h('div', { class: 'callout' },
+      h('strong', { text: 'มีเครื่องดึงผลอยู่ แต่ไม่ได้แจ้งสถานะ' }),
+      h('span', { text: 'น่าจะเป็น server ที่ยังไม่ได้รีสตาร์ทหลังอัปเดต รีสตาร์ทเพื่อเปิดการดึงแบบใหม่: ดึงตามเวลาออกผล สุ่มระยะห่าง หยุดเองเมื่อต้นทางเตือน และดึงเครื่องเดียว' }));
+  }
+  if (!sc?.active) {
+    return h('div', { class: 'callout warn' },
+      h('strong', { text: 'ตอนนี้ไม่มีเครื่องไหนดึงข้อมูล' }),
+      h('span', { text: sc ? `เครื่องล่าสุด (${sc.holder}) หายไปตั้งแต่ ${dateTimeTh(sc.updatedAt)} ตรวจว่า server ยังทำงานอยู่ (ROLE=all หรือ worker)` : 'เปิด server ด้วย ROLE=all หรือ ROLE=worker เพื่อเริ่มดึงผล' }));
+  }
+  const pausedUntil = sc.source?.coolingDownUntil;
+  const paused = pausedUntil && new Date(pausedUntil) > new Date();
+  const mode = sc.poll?.mode === 'due'
+    ? badge('info', `รอผล ${int(sc.poll.due)} หวย · ดึงทุก 60–90 วินาที`)
+    : badge('ok', 'ไม่มีหวยรอผล · รอถึงเวลาออกผลถัดไป');
+  return nodes(
+    paused ? h('div', { class: 'callout err' },
+      h('strong', { text: `หยุดดึงชั่วคราวถึง ${dateTimeTh(pausedUntil)}` }),
+      h('span', { text: `${PAUSE_REASON[sc.source.reason] ?? 'เว็บต้นทางขอให้หยุดพัก'} ระบบจะไม่ส่งคำขอเลยจนพ้นเวลานี้ แล้วลองใหม่เอง ไม่ต้องทำอะไร ถ้าเกิดซ้ำ ระบบจะพักนานขึ้นทีละเท่าตัว (สูงสุด 6 ชั่วโมง)` })) : null,
+    kvList([
+      ['เครื่องที่ดึงข้อมูล', h('span', { class: 'mono', text: sc.holder })],
+      ['ตอนนี้', paused ? badge('err', 'หยุดพักตามที่ต้นทางขอ') : mode],
+      ['ดึงผลรอบถัดไป', paused ? '–' : `${inTime(sc.poll?.nextAt)}${sc.poll?.nextAt ? ` (${clockTh(sc.poll.nextAt)} น.)` : ''}`],
+      sc.poll?.nextDrawAt ? ['หวยออกผลถัดไป', `${clockTh(sc.poll.nextDrawAt)} น.`] : null,
+      ['ตรวจผลย้อนหลังรอบถัดไป', sc.history?.running ? badge('info', 'กำลังตรวจ') : `${inTime(sc.history?.nextAt)}${sc.history?.nextAt ? ` (${clockTh(sc.history.nextAt)} น.)` : ''}`],
+    ]),
+    h('p', { class: 'note', text: `ไม่ได้ดึงตามเวลาตายตัว ระบบดึงถี่เฉพาะช่วงที่หวยใกล้ออกผล ช่วงอื่นห่างสุดประมาณ ${int(source.idlePollIntervalSec / 60)}–${int((source.idlePollIntervalSec * 1.5) / 60)} นาที และสุ่มระยะห่างทุกครั้ง ถ้าเปิด server หลายเครื่อง จะมีแค่เครื่องเดียวที่ดึงข้อมูล` }));
+}
 
 function scraperPage(ctx) {
   const slot = h('div', { class: 'stack' }, skeleton(4));
@@ -666,22 +990,24 @@ function scraperPage(ctx) {
     const hist = jobs['sync-history'];
     const ageSec = poll?.lastSuccessAt ? (Date.now() - new Date(poll.lastSuccessAt)) / 1000 : null;
     const when = (iso) => (iso ? `${dateTimeTh(iso)} (${ago(iso)})` : 'ยังไม่เคย');
+    const gap = data.source.minDelayMs / 1000;
     return [
-      section({ title: 'สถานะ' }, healthLine(poll?.lastSuccessAt ?? null, ageSec !== null && ageSec <= 300 ? 'ok' : 'degraded'),
+      section({ title: 'สถานะ' }, healthLine(poll?.lastSuccessAt ?? null, ageSec !== null && ageSec <= data.source.staleAfterSec ? 'ok' : 'degraded'),
         h('p', { class: 'note', text: 'ระบบอ่านผลจากหน้าเว็บสาธารณะของเว็บต้นทาง ถ้าเว็บต้นทางเปลี่ยนหน้าตา ระบบจะหยุดเขียนข้อมูลและแจ้งข้อผิดพลาดที่นี่' })),
-      section({ title: 'ดึงผลวันนี้', sub: `ทุก ${int(data.source.pollIntervalSec)} วินาที` }, kvList([
+      section({ title: 'การดึงข้อมูลตอนนี้' }, workerState(data.scraper, data.source, ageSec)),
+      section({ title: 'ดึงผลวันนี้', sub: 'ตามเวลาออกผลของแต่ละหวย' }, kvList([
         ['สำเร็จล่าสุด', when(poll?.lastSuccessAt)],
         ['ผลรอบล่าสุด', POLL_STATS(poll?.lastStats)],
       ]), openError(poll)),
-      section({ title: 'ดึงผลย้อนหลัง', sub: `ทุก ${int(data.source.historyIntervalHours)} ชั่วโมง` }, kvList([
+      section({ title: 'ดึงผลย้อนหลังและตรวจการแก้ผล', sub: `ประมาณทุก ${int(data.source.historyIntervalHours)} ชั่วโมง` }, kvList([
         ['ประวัติครบแล้ว', `${int(data.counts.historySynced)} จาก ${int(data.counts.total)} หวย`],
         ['สำเร็จล่าสุด', when(hist?.lastSuccessAt)],
         ['ผลรอบล่าสุด', HISTORY_STATS(hist?.lastStats)],
       ]), openError(hist)),
       section({ title: 'แหล่งข้อมูล' }, kvList([
         ['เว็บต้นทาง', h('a', { href: safeHref(data.source.baseUrl), target: '_blank', rel: 'noopener noreferrer' }, data.source.baseUrl, ' ', icon('external'))],
-        ['ระยะห่างระหว่างคำขอ', `อย่างน้อย ${int(data.source.minDelayMs)} มิลลิวินาที`],
-      ]), h('p', { class: 'note', text: 'ดึงทีละ 1 คำขอ ไม่ยิงถี่ และบอกชื่อบอทตรงๆ เพื่อไม่รบกวนเว็บต้นทาง' })),
+        ['ระยะห่างระหว่างคำขอ', `สุ่ม ${gap.toLocaleString('th-TH')}–${(gap * 2).toLocaleString('th-TH')} วินาที ทีละ 1 คำขอ`],
+      ]), h('p', { class: 'note', text: 'บอกชื่อบอทตรงๆ ไม่ปลอมเป็นเบราว์เซอร์ และไม่พยายามผ่านระบบกันบอท ถ้าต้นทางขอให้หยุด ระบบจะหยุดเอง' })),
     ];
   };
   renderShell(ctx, pageFrame({ title: 'ตัวดึงข้อมูล', sub: 'สถานะการดึงผลจากเว็บต้นทาง' }, slot));
@@ -791,6 +1117,9 @@ const ACTIONS = {
   'me.password': 'เปลี่ยนรหัสผ่าน', 'me.totp_enable': 'เปิด 2FA', 'me.totp_disable': 'ปิด 2FA',
   'key.create': 'สร้าง API key', 'key.update': 'แก้ไข API key', 'key.revoke': 'ยกเลิก API key',
   'user.create': 'เพิ่มผู้ใช้', 'user.update': 'แก้ไขผู้ใช้', 'user.reset_password': 'รีเซ็ตรหัสผ่าน', 'user.reset_totp': 'ล้าง 2FA',
+  'login.recovery_code': 'เข้าระบบด้วยรหัสสำรอง', 'me.recovery_codes': 'สร้างรหัสสำรองใหม่',
+  'draw.corrected': 'เว็บต้นทางแก้ผล', 'draw.conflict': 'ผลที่ล็อกไม่ตรงกับต้นทาง', 'draw.override': 'แก้ผลและล็อก', 'draw.lock': 'ล็อกผล',
+  'draw.unlock': 'ปลดล็อกผล',
 };
 const FIELDS = { name: 'ชื่อ', role: 'สิทธิ์', isActive: 'สถานะ', allowedOrigins: 'เว็บที่อนุญาต', rateLimitPerMin: 'จำกัด/นาที' };
 function showValue(field, v) {
@@ -800,8 +1129,14 @@ function showValue(field, v) {
   if (field === 'rateLimitPerMin') return v == null ? 'ค่าเริ่มต้น' : int(v);
   return String(v ?? '–');
 }
+const pairOf = (v) => (v && typeof v === 'object' && 'top' in v ? pairText(v.top, v.bottom) : null);
 function changesText(details) {
   if (!details || typeof details !== 'object') return null;
+  if ('to' in details && pairOf(details.to)) {
+    return [`${pairOf(details.from) ?? 'ไม่มีผล'} → ${pairOf(details.to)}`, details.reason ? `เหตุผล: ${details.reason}` : null].filter(Boolean).join(' · ');
+  }
+  if (pairOf(details.locked)) return `ล็อกไว้ ${pairOf(details.locked)} · ต้นทาง ${pairOf(details.source)}`;
+  if (typeof details.left === 'number') return `เหลือรหัสสำรอง ${int(details.left)}`;
   const parts = Object.entries(details).filter(([k, v]) => FIELDS[k] && Array.isArray(v)).map(([k, [from, to]]) => `${FIELDS[k]}: ${showValue(k, from)} → ${showValue(k, to)}`);
   if (details.role && !Array.isArray(details.role)) parts.push(`สิทธิ์: ${showValue('role', details.role)}`);
   return parts.length ? parts.join(' · ') : null;
@@ -833,9 +1168,9 @@ function totpSetup(onDone) {
     const form = h('form', { class: 'form', novalidate: true }, field('รหัส 6 หลักที่แอปแสดง', code), formMsg(),
       h('button', { class: 'btn primary', type: 'submit' }, 'เปิดใช้ 2FA'));
     onSubmit(form, async (fd) => {
-      await api('/me/totp/enable', { method: 'POST', body: { code: fd.get('code') } });
+      const { data: enabled } = await api('/me/totp/enable', { method: 'POST', body: { code: fd.get('code') } });
       toast('เปิดใช้ 2FA แล้ว');
-      await onDone();
+      await onDone(enabled.recoveryCodes);
     });
     wrap.replaceChildren(h('ol', { class: 'steps' },
       h('li', null, h('div', null, h('span', { class: 'step-title', text: 'ติดตั้งแอป Authenticator' }),
@@ -858,27 +1193,55 @@ async function refreshMe() {
   session.csrf = r.data.csrf;
 }
 
+/** A password-confirmed action inside the 2FA section. */
+function passwordAction({ title, button, danger = false, run }) {
+  const form = h('form', { class: 'form', novalidate: true },
+    h('h3', { text: title }),
+    field('รหัสผ่านของคุณ (เพื่อยืนยัน)', input({ name: 'password', type: 'password', autocomplete: 'current-password', required: true })), formMsg(),
+    h('button', { class: `btn ${danger ? 'danger' : ''}`, type: 'submit' }, button));
+  onSubmit(form, (fd) => run(fd.get('password')));
+  return form;
+}
+
 function accountPage(ctx) {
   const u = S.me.user;
   const totpSlot = h('div', { class: 'stack' });
   const drawTotp = () => {
     if (S.me.user.totpEnabled) {
-      const pw = input({ name: 'password', type: 'password', autocomplete: 'current-password', required: true });
-      const form = h('form', { class: 'form', novalidate: true }, field('ยืนยันด้วยรหัสผ่าน', pw), formMsg(),
-        h('button', { class: 'btn danger', type: 'submit' }, 'ปิด 2FA'));
-      onSubmit(form, async (fd) => {
-        await api('/me/totp/disable', { method: 'POST', body: { password: fd.get('password') } });
-        await refreshMe();
-        toast('ปิด 2FA แล้ว');
-        drawTotp();
+      const left = S.me.recoveryCodesLeft ?? 0;
+      const newCodes = passwordAction({
+        title: 'สร้างรหัสสำรองชุดใหม่ (ชุดเดิมใช้ไม่ได้ทันที)', button: 'สร้างรหัสสำรองชุดใหม่',
+        run: async (password) => {
+          const { data } = await api('/me/recovery-codes', { method: 'POST', body: { password } });
+          await refreshMe();
+          recoveryCodesDialog(data.recoveryCodes);
+          drawTotp();
+        },
       });
-      totpSlot.replaceChildren(h('div', { class: 'health' }, badge('ok', 'เปิดอยู่'), h('span', { text: 'ทุกครั้งที่เข้าสู่ระบบต้องใส่รหัสจากแอปในมือถือ' })), form);
+      const off = S.me.user.mfaEnforced
+        ? h('p', { class: 'note', text: 'บัญชี admin ต้องเปิด 2FA ไว้เสมอ ถ้ามือถือหายและไม่มีรหัสสำรอง ให้ admin อีกคนล้าง 2FA ให้ในหน้าผู้ใช้ หรือรัน npm run admin -- reset-2fa ที่ server' })
+        : passwordAction({
+          title: 'ปิด 2FA', button: 'ปิด 2FA', danger: true,
+          run: async (password) => {
+            await api('/me/totp/disable', { method: 'POST', body: { password } });
+            await refreshMe();
+            toast('ปิด 2FA แล้ว');
+            drawTotp();
+          },
+        });
+      totpSlot.replaceChildren(...nodes(
+        h('div', { class: 'health' }, badge('ok', 'เปิดอยู่'), h('span', { text: 'ทุกครั้งที่เข้าสู่ระบบต้องใส่รหัสจากแอปในมือถือ' })),
+        h('div', { class: `callout ${left <= 3 ? 'warn' : ''}` },
+          h('strong', { text: `รหัสสำรองเหลือ ${int(left)} จาก 10` }),
+          h('span', { text: left <= 3 ? 'เหลือน้อยแล้ว สร้างชุดใหม่เก็บไว้ก่อนจะหมด' : 'ใช้แทนรหัสจากแอปได้ครั้งละ 1 รหัส เมื่อมือถือหายหรือเปลี่ยนเครื่อง' })),
+        newCodes,
+        off));
     } else {
       totpSlot.replaceChildren(
         h('div', { class: 'health' }, badge('wait', 'ยังไม่เปิด'), h('span', { text: 'แนะนำให้เปิด เพื่อป้องกันกรณีรหัสผ่านรั่ว' })),
         h('button', {
           class: 'btn primary', type: 'button',
-          on: { click: () => totpSlot.replaceChildren(totpSetup(async () => { await refreshMe(); drawTotp(); })) },
+          on: { click: () => totpSlot.replaceChildren(totpSetup(async (codes) => { await refreshMe(); drawTotp(); recoveryCodesDialog(codes); })) },
         }, icon('shield'), 'เปิดใช้ 2FA'));
     }
   };

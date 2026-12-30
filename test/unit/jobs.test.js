@@ -4,11 +4,12 @@ import { readFileSync } from 'node:fs';
 import { createPollLatest } from '../../src/jobs/poll-latest.js';
 import { createSyncHistory } from '../../src/jobs/sync-history.js';
 import { startScheduler } from '../../src/jobs/scheduler.js';
-import { SourceDownError, KitDataNotFoundError } from '../../src/source/errors.js';
+import { SourceBlockedError, SourceDownError, KitDataNotFoundError } from '../../src/source/errors.js';
 import { makeKitHtml, rawDraw } from '../helpers/kit-html.js';
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8');
 const silentLog = { info() {}, warn() {}, error() {}, debug() {} };
+const noSleep = async () => {};
 
 /** Fetcher double serving fixed HTML per path; unknown paths fail like a 404. */
 function fakeFetcher(pages) {
@@ -27,7 +28,7 @@ function fakeFetcher(pages) {
 
 /** Repo double recording calls; draws.upsertMany answers with the real repo's result shape. */
 function fakeRepos({ history = [], upsertResult } = {}) {
-  const calls = { lotteriesUpsert: [], drawsUpsert: [], synced: [], jobStatus: [] };
+  const calls = { lotteriesUpsert: [], drawsUpsert: [], synced: [], jobStatus: [], audit: [] };
   return {
     calls,
     lotteries: {
@@ -53,6 +54,11 @@ function fakeRepos({ history = [], upsertResult } = {}) {
         calls.jobStatus.push({ job, ...entry });
       },
     },
+    audit: {
+      async record(entry) {
+        calls.audit.push(entry);
+      },
+    },
   };
 }
 
@@ -75,7 +81,7 @@ describe('poll-latest', () => {
     const repos = fakeRepos();
     const poll = createPollLatest({ fetcher: fakeFetcher({ '/result': fixture('result-index.html') }), repos, log: silentLog });
     const stats = await poll();
-    assert.deepEqual(stats, { draws: 2, inserted: 2, updated: 0, unchanged: 0, skipped: 1, lotteriesSynced: true });
+    assert.deepEqual(stats, { draws: 2, inserted: 2, updated: 0, unchanged: 0, corrected: 0, conflicts: 0, skipped: 1, lotteriesSynced: true });
     assert.deepEqual(repos.calls.drawsUpsert[0].map((d) => d.slug), ['dji', 'laosvip']);
     assert.equal(repos.calls.lotteriesUpsert.length, 1);
     assert.deepEqual(repos.calls.lotteriesUpsert[0].list.map((l) => l.slug), ['goverment', 'dji', 'laosvip']);
@@ -107,6 +113,34 @@ describe('poll-latest', () => {
   });
 });
 
+describe('corrections from the source', () => {
+  const corrected = {
+    inserted: 0, updated: 1, unchanged: 1, conflicts: 1,
+    corrections: [{ slug: 'dji', drawDate: '2026-12-29', from: { top: '594', bottom: '98' }, to: { top: '595', bottom: '98' } }],
+    newConflicts: [{ slug: 'laosvip', drawDate: '2026-12-29', locked: { top: '83120', bottom: '31' }, source: { top: '83121', bottom: '31' } }],
+  };
+
+  test('poll-latest writes every correction and new conflict to the change log', async () => {
+    const repos = fakeRepos({ upsertResult: () => corrected });
+    const stats = await createPollLatest({ fetcher: fakeFetcher({ '/result': fixture('result-index.html') }), repos, log: silentLog })();
+    assert.equal(stats.corrected, 1);
+    assert.equal(stats.conflicts, 1);
+    assert.deepEqual(repos.calls.audit.map((e) => [e.action, e.target, e.actor ?? null]), [
+      ['draw.corrected', 'dji 2026-12-29', null],
+      ['draw.conflict', 'laosvip 2026-12-29', null],
+    ]);
+    assert.deepEqual(repos.calls.audit[0].details, { from: { top: '594', bottom: '98' }, to: { top: '595', bottom: '98' } });
+  });
+
+  test('sync-history writes corrections it finds in older draws too', async () => {
+    const fetcher = fakeFetcher((path) => backwardHtml('dji', Number(path.split('=')[1]), 2));
+    const repos = fakeRepos({ history: [{ slug: 'dji', historySyncedAt: null }], upsertResult: () => corrected });
+    const stats = await createSyncHistory({ fetcher, repos, log: silentLog, sleep: noSleep })();
+    assert.equal(stats.corrected, 1);
+    assert.deepEqual(repos.calls.audit.map((e) => e.action), ['draw.corrected', 'draw.conflict']);
+  });
+});
+
 describe('sync-history', () => {
   test('walks every page of a never-synced lottery, then marks it synced', async () => {
     const fetcher = fakeFetcher((path) => {
@@ -114,10 +148,10 @@ describe('sync-history', () => {
       return m ? backwardHtml('goverment', Number(m[1]), 65) : undefined;
     });
     const repos = fakeRepos({ history: [{ slug: 'goverment', historySyncedAt: null }] });
-    const stats = await createSyncHistory({ fetcher, repos, log: silentLog })();
+    const stats = await createSyncHistory({ fetcher, repos, log: silentLog, sleep: noSleep })();
     assert.deepEqual(fetcher.calls, ['/backward/goverment?page=1', '/backward/goverment?page=2', '/backward/goverment?page=3']);
     assert.deepEqual(repos.calls.synced, ['goverment']);
-    assert.deepEqual(stats, { lotteries: 1, pages: 3, inserted: 6, updated: 0, errors: [] });
+    assert.deepEqual(stats, { lotteries: 1, pages: 3, inserted: 6, updated: 0, corrected: 0, errors: [] });
   });
 
   test('an already-synced lottery stops at the first page that changes nothing', async () => {
@@ -126,7 +160,7 @@ describe('sync-history', () => {
       history: [{ slug: 'goverment', historySyncedAt: new Date('2026-12-01T00:00:00Z') }],
       upsertResult: (draws) => ({ inserted: 0, updated: 0, unchanged: draws.length }),
     });
-    await createSyncHistory({ fetcher, repos, log: silentLog })();
+    await createSyncHistory({ fetcher, repos, log: silentLog, sleep: noSleep })();
     assert.deepEqual(fetcher.calls, ['/backward/goverment?page=1']);
     assert.deepEqual(repos.calls.synced, []);
   });
@@ -138,14 +172,14 @@ describe('sync-history', () => {
       history: [{ slug: 'goverment', historySyncedAt: new Date('2026-12-01T00:00:00Z') }],
       upsertResult: (draws) => (++call === 1 ? { inserted: 2, updated: 0, unchanged: 0 } : { inserted: 0, updated: 0, unchanged: draws.length }),
     });
-    await createSyncHistory({ fetcher, repos, log: silentLog })();
+    await createSyncHistory({ fetcher, repos, log: silentLog, sleep: noSleep })();
     assert.deepEqual(fetcher.calls, ['/backward/goverment?page=1', '/backward/goverment?page=2']);
   });
 
   test('one failing lottery is reported and the rest still sync', async () => {
     const fetcher = fakeFetcher((path) => (path.startsWith('/backward/broken') ? new Error('HTTP 500') : backwardHtml('ok', 1, 2)));
     const repos = fakeRepos({ history: [{ slug: 'broken', historySyncedAt: null }, { slug: 'ok', historySyncedAt: null }] });
-    const stats = await createSyncHistory({ fetcher, repos, log: silentLog })();
+    const stats = await createSyncHistory({ fetcher, repos, log: silentLog, sleep: noSleep })();
     assert.deepEqual(stats.errors, [{ slug: 'broken', message: 'HTTP 500' }]);
     assert.deepEqual(repos.calls.synced, ['ok']);
   });
@@ -153,7 +187,7 @@ describe('sync-history', () => {
   test('maxPages bounds the walk and leaves the lottery unsynced', async () => {
     const fetcher = fakeFetcher((path) => backwardHtml('goverment', Number(path.split('=')[1]), 65));
     const repos = fakeRepos({ history: [{ slug: 'goverment', historySyncedAt: null }] });
-    await createSyncHistory({ fetcher, repos, log: silentLog })({ maxPages: 1 });
+    await createSyncHistory({ fetcher, repos, log: silentLog, sleep: noSleep })({ maxPages: 1 });
     assert.deepEqual(fetcher.calls, ['/backward/goverment?page=1']);
     assert.deepEqual(repos.calls.synced, []);
   });
@@ -161,7 +195,7 @@ describe('sync-history', () => {
   test('slugs limits the run to those lotteries', async () => {
     const fetcher = fakeFetcher((path) => backwardHtml(path.split('/')[2].split('?')[0], 1, 1));
     const repos = fakeRepos({ history: [{ slug: 'a', historySyncedAt: null }, { slug: 'b', historySyncedAt: null }] });
-    await createSyncHistory({ fetcher, repos, log: silentLog })({ slugs: ['b'] });
+    await createSyncHistory({ fetcher, repos, log: silentLog, sleep: noSleep })({ slugs: ['b'] });
     assert.deepEqual(fetcher.calls, ['/backward/b?page=1']);
   });
 
@@ -169,11 +203,27 @@ describe('sync-history', () => {
     const fetcher = fakeFetcher((path) => backwardHtml(path.split('/')[2].split('?')[0], 1, 2));
     const repos = fakeRepos({ history: [{ slug: 'a', historySyncedAt: null }, { slug: 'b', historySyncedAt: null }] });
     const progress = [];
-    await createSyncHistory({ fetcher, repos, log: silentLog })({ onProgress: (p) => progress.push(p) });
+    await createSyncHistory({ fetcher, repos, log: silentLog, sleep: noSleep })({ onProgress: (p) => progress.push(p) });
     assert.deepEqual(progress, [
       { slug: 'a', done: 1, total: 2, pages: 1, inserted: 2, error: null },
       { slug: 'b', done: 2, total: 2, pages: 2, inserted: 4, error: null },
     ]);
+  });
+
+  test('a block from the source stops the whole run: no request for the remaining lotteries', async () => {
+    const blocked = new SourceBlockedError({ status: 429, url: '/backward/a?page=1', reason: 'rate_limited', until: 0 });
+    const fetcher = fakeFetcher((path) => (path.startsWith('/backward/a') ? blocked : backwardHtml('b', 1, 1)));
+    const repos = fakeRepos({ history: [{ slug: 'a', historySyncedAt: null }, { slug: 'b', historySyncedAt: null }] });
+    await assert.rejects(createSyncHistory({ fetcher, repos, log: silentLog, sleep: noSleep })(), SourceBlockedError);
+    assert.deepEqual(fetcher.calls, ['/backward/a?page=1']);
+  });
+
+  test('pauses a random 2–8 s between lotteries, so the hourly check is spread out', async () => {
+    const sleeps = [];
+    const fetcher = fakeFetcher((path) => backwardHtml(path.split('/')[2].split('?')[0], 1, 1));
+    const repos = fakeRepos({ history: ['a', 'b', 'c'].map((slug) => ({ slug, historySyncedAt: null })) });
+    await createSyncHistory({ fetcher, repos, log: silentLog, sleep: async (ms) => sleeps.push(ms), random: () => 0.5 })();
+    assert.deepEqual(sleeps, [5000, 5000], 'between lotteries only');
   });
 
   test('an aborted signal stops before the next request', async () => {
@@ -183,7 +233,7 @@ describe('sync-history', () => {
       return backwardHtml('goverment', Number(path.split('=')[1]), 65);
     });
     const repos = fakeRepos({ history: [{ slug: 'goverment', historySyncedAt: null }, { slug: 'other', historySyncedAt: null }] });
-    await createSyncHistory({ fetcher, repos, log: silentLog })({ signal: controller.signal });
+    await createSyncHistory({ fetcher, repos, log: silentLog, sleep: noSleep })({ signal: controller.signal });
     assert.deepEqual(fetcher.calls, ['/backward/goverment?page=1']);
   });
 });
@@ -201,44 +251,88 @@ describe('scheduler', () => {
       clearTimeout(handle) {
         if (handle) handle.cleared = true;
       },
+      live: () => pending.filter((h) => !h.cleared && !h.fired).map((h) => h.ms),
       /** Run the oldest live timer for the given delay and wait for its job to finish. */
       async fire(ms) {
         const handle = pending.find((h) => !h.cleared && !h.fired && h.ms === ms);
-        assert.ok(handle, `no pending timer with ${ms} ms`);
+        assert.ok(handle, `no pending timer with ${ms} ms (live: ${pending.filter((h) => !h.cleared && !h.fired).map((h) => h.ms)})`);
         handle.fired = true;
         await handle.fn();
       },
     };
   }
-  const opts = { pollIntervalMs: 60000, historyIntervalMs: 21600000, historyInitialDelayMs: 30000 };
+  const T0 = new Date('2026-12-30T09:00:00.000Z');
+  // random: () => 0 → every random wait sits at the low end of its range
+  const opts = { pollIntervalMs: 60000, idlePollIntervalMs: 300000, historyIntervalMs: 3600000, heartbeatMs: 60000, random: () => 0, now: () => T0 };
+  const okJobs = () => ({ 'poll-latest': async () => ({ inserted: 1 }), 'sync-history': async () => ({ pages: 1 }) });
 
-  test('records a failed poll in job_status and schedules the next poll', async () => {
+  test('first poll comes 5–20 s after start (no burst on restart); then when the planner says', async () => {
     const timers = fakeTimers();
     const repos = fakeRepos();
-    const jobs = { 'poll-latest': async () => { throw new Error('boom'); }, 'sync-history': async () => ({}) };
-    const scheduler = startScheduler({ jobs, repos, log: silentLog, timers, ...opts });
-    await timers.fire(0);
-    const [entry] = repos.calls.jobStatus;
-    assert.equal(entry.job, 'poll-latest');
-    assert.equal(entry.ok, false);
-    assert.equal(entry.error, 'boom');
-    assert.ok(entry.startedAt instanceof Date && entry.finishedAt instanceof Date);
-    assert.ok(timers.pending.some((h) => h.ms === 60000 && !h.fired), 'next poll scheduled');
+    const scheduler = startScheduler({ jobs: okJobs(), repos, log: silentLog, timers, ...opts, planPoll: async () => ({ mode: 'idle', due: [], delayMs: 123000 }) });
+    assert.deepEqual(timers.live().sort((a, b) => a - b), [5000, 60000], 'poll in 5 s, history in 1 min');
+    await timers.fire(5000);
+    assert.deepEqual(repos.calls.jobStatus.map((e) => [e.job, e.ok]), [['poll-latest', true]]);
+    assert.ok(timers.live().includes(123000), 'next poll from the planner');
     await scheduler.stop();
   });
 
-  test('records successful runs with their stats; history starts after its initial delay', async () => {
+  test('a failed poll is recorded and retried later and later (capped at the idle interval)', async () => {
     const timers = fakeTimers();
     const repos = fakeRepos();
-    const jobs = { 'poll-latest': async () => ({ inserted: 3 }), 'sync-history': async () => ({ pages: 9 }) };
+    const jobs = { ...okJobs(), 'poll-latest': async () => { throw new Error('boom'); } };
     const scheduler = startScheduler({ jobs, repos, log: silentLog, timers, ...opts });
-    await timers.fire(30000);
-    await timers.fire(0);
-    assert.deepEqual(
-      repos.calls.jobStatus.map((e) => [e.job, e.ok, e.stats]),
-      [['sync-history', true, { pages: 9 }], ['poll-latest', true, { inserted: 3 }]],
-    );
+    await timers.fire(5000);
+    const [entry] = repos.calls.jobStatus;
+    assert.deepEqual([entry.job, entry.ok, entry.error], ['poll-latest', false, 'boom']);
+    assert.ok(entry.startedAt instanceof Date && entry.finishedAt instanceof Date);
+    await timers.fire(120000);
+    await timers.fire(240000);
+    await timers.fire(300000);
+    assert.ok(timers.live().includes(300000), 'never longer than the idle interval');
     await scheduler.stop();
+  });
+
+  test('history picks up from its last run across restarts', async () => {
+    for (const [lastRunAgoMs, expected] of [[20 * 60000, 25 * 60000], [3 * 3600000, 60000], [null, 60000]]) {
+      const timers = fakeTimers();
+      const historyLastRunAt = lastRunAgoMs === null ? null : new Date(T0.getTime() - lastRunAgoMs);
+      const scheduler = startScheduler({ jobs: okJobs(), repos: fakeRepos(), log: silentLog, timers, ...opts, historyLastRunAt });
+      assert.ok(timers.live().includes(expected), `last run ${lastRunAgoMs} ms ago → next in ${expected} ms (live ${timers.live()})`);
+      await scheduler.stop();
+    }
+  });
+
+  test('while the source asks us to pause, nothing runs until the pause is over', async () => {
+    const timers = fakeTimers();
+    const repos = fakeRepos();
+    const fetcherState = () => ({ coolingDownUntil: T0.getTime() + 600000, reason: 'rate_limited', status: 429 });
+    const scheduler = startScheduler({ jobs: okJobs(), repos, log: silentLog, timers, ...opts, fetcherState });
+    await timers.fire(5000);
+    await timers.fire(60000);
+    assert.equal(repos.calls.jobStatus.length, 0, 'no job ran');
+    assert.equal(timers.live().filter((ms) => ms === 605000).length, 2, 'both jobs wait for the pause to end (+5–60 s)');
+    await scheduler.stop();
+  });
+
+  test('with a lease only the holder runs jobs; a standby takes over when the lease frees up', async () => {
+    const timers = fakeTimers();
+    const repos = fakeRepos();
+    const states = [];
+    let free = false;
+    let released = false;
+    const lease = { acquire: async (state) => { states.push(state); return free; }, release: async () => { released = true; } };
+    const scheduler = startScheduler({ jobs: okJobs(), repos, log: silentLog, timers, ...opts, lease, historyLastRunAt: T0 });
+    await timers.fire(0); // heartbeat: someone else holds it
+    await timers.fire(5000);
+    assert.equal(repos.calls.jobStatus.length, 0, 'standby does not scrape');
+    free = true;
+    await timers.fire(45000); // next heartbeat: now ours
+    await timers.fire(60000); // poll re-check
+    assert.deepEqual(repos.calls.jobStatus.map((e) => e.job), ['poll-latest']);
+    assert.ok(states.at(-1).poll && 'history' in states.at(-1) && 'source' in states.at(-1), 'the heartbeat publishes what this worker does');
+    await scheduler.stop();
+    assert.equal(released, true, 'stopping hands the lease back');
   });
 
   test('stop() clears pending timers and nothing is rescheduled afterwards', async () => {
@@ -246,11 +340,11 @@ describe('scheduler', () => {
     let release;
     const jobs = { 'poll-latest': () => new Promise((r) => { release = r; }), 'sync-history': async () => ({}) };
     const scheduler = startScheduler({ jobs, repos: fakeRepos(), log: silentLog, timers, ...opts });
-    const firing = timers.fire(0);
+    const firing = timers.fire(5000);
     const stopping = scheduler.stop();
     release({});
     await Promise.all([firing, stopping]);
-    assert.ok(timers.pending.every((h) => h.cleared || h.fired), 'all timers cleared');
+    assert.deepEqual(timers.live(), [], 'all timers cleared');
     assert.equal(timers.pending.length, 2, 'no new timer after stop');
   });
 
@@ -260,8 +354,8 @@ describe('scheduler', () => {
     repos.jobStatus.record = async () => { throw new Error('db down'); };
     const errors = [];
     const log = { ...silentLog, error: (obj, msg) => errors.push(msg) };
-    const scheduler = startScheduler({ jobs: { 'poll-latest': async () => ({}), 'sync-history': async () => ({}) }, repos, log, timers, ...opts });
-    await timers.fire(0);
+    const scheduler = startScheduler({ jobs: okJobs(), repos, log, timers, ...opts });
+    await timers.fire(5000);
     assert.equal(errors.length, 1);
     await scheduler.stop();
   });

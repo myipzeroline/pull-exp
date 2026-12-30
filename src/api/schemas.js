@@ -26,6 +26,8 @@ const drawProperties = {
   top3: { type: 'string', description: '3 ตัวบน (last 3 digits of number)', example: '203' },
   top2: { type: 'string', description: '2 ตัวบน (last 2 digits of number)', example: '03' },
   bottom2: { type: 'string', description: '2 ตัวล่าง', example: '01' },
+  revision: { type: 'integer', minimum: 1, description: '1 = as first published; higher = corrected afterwards', example: 1 },
+  correctedAt: { ...nullableString, format: 'date-time', description: 'When the numbers were last corrected (null if never)' },
   updatedAt: { ...nullableString, format: 'date-time' },
 };
 

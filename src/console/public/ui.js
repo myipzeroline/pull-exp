@@ -42,6 +42,7 @@ const fmt = {
   dateLong: new Intl.DateTimeFormat('th-TH', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: TZ }),
   dateTime: new Intl.DateTimeFormat('th-TH', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: TZ }),
   time: new Intl.DateTimeFormat('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: TZ }),
+  clock: new Intl.DateTimeFormat('th-TH', { hour: '2-digit', minute: '2-digit', timeZone: TZ }),
   key: new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: TZ }),
   int: new Intl.NumberFormat('th-TH'),
 };
@@ -52,6 +53,8 @@ export const dateTh = (ymd) => (ymd ? fmt.date.format(dayStart(ymd)) : '–');
 export const dateLongTh = (ymd) => fmt.dateLong.format(dayStart(ymd));
 export const dateTimeTh = (iso) => (iso ? fmt.dateTime.format(new Date(iso)) : '–');
 export const timeTh = (iso) => (iso ? fmt.time.format(new Date(iso)) : '–');
+/** "18:15" for something scheduled (no seconds). */
+export const clockTh = (iso) => (iso ? fmt.clock.format(new Date(iso)) : '–');
 export const int = (n) => fmt.int.format(Number(n ?? 0));
 /** Today in Bangkok as YYYY-MM-DD. */
 export const todayKey = () => fmt.key.format(new Date());
@@ -68,6 +71,16 @@ export function ago(iso) {
   if (sec < 3600) return `${Math.floor(sec / 60)} นาทีที่แล้ว`;
   if (sec < 86400) return `${Math.floor(sec / 3600)} ชั่วโมงที่แล้ว`;
   return dateTimeTh(iso);
+}
+
+/** "อีก 40 วินาที" / "อีก 5 นาที" / a time, for something scheduled. */
+export function inTime(iso) {
+  if (!iso) return '–';
+  const sec = Math.round((new Date(iso).getTime() - Date.now()) / 1000);
+  if (sec <= 0) return 'เร็วๆ นี้';
+  if (sec < 60) return `อีก ${sec} วินาที`;
+  if (sec < 3600) return `อีก ${Math.round(sec / 60)} นาที`;
+  return `${clockTh(iso)} น.`;
 }
 
 // ---------- API ----------
@@ -155,6 +168,10 @@ const ICONS = {
   external: [['path', { d: 'M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6' }]],
   shield: [['path', { d: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z' }], ['path', { d: 'm9 12 2 2 4-4' }]],
   edit: [['path', { d: 'M12 20h9' }], ['path', { d: 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z' }]],
+  history: [['path', { d: 'M3 12a9 9 0 1 0 3-6.7L3 8' }], ['path', { d: 'M3 3v5h5' }], ['path', { d: 'M12 7v5l3 2' }]],
+  lock: [['rect', { x: 4, y: 11, width: 16, height: 10, rx: 2 }], ['path', { d: 'M8 11V7a4 4 0 0 1 8 0v4' }]],
+  unlock: [['rect', { x: 4, y: 11, width: 16, height: 10, rx: 2 }], ['path', { d: 'M8 11V7a4 4 0 0 1 7.8-1.3' }]],
+  arrow: [['path', { d: 'M5 12h14M13 6l6 6-6 6' }]],
 };
 export function icon(name) {
   return s('svg', {
@@ -269,8 +286,8 @@ export const formMsg = () => h('p', { class: 'form-msg', role: 'alert' });
 
 // ---------- page building blocks ----------
 
-export function pageFrame({ title, sub, crumb, actions }, ...content) {
-  return h('div', { class: 'page', 'data-tab': title },
+export function pageFrame({ title, sub, crumb, actions, tab = null }, ...content) {
+  return h('div', { class: 'page', 'data-tab': tab ?? (typeof title === 'string' ? title : '') },
     h('div', { class: 'page-head' },
       h('div', { class: 'titles' },
         crumb ? h('div', { class: 'crumb' }, crumb) : null,
