@@ -56,12 +56,18 @@ export function splitStatements(sql) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { loadConfig, loadDotEnv } = await import('../config.js');
   const { createPool } = await import('./pool.js');
-  loadDotEnv();
-  const pool = createPool(loadConfig().db);
-  try {
-    const applied = await runMigrations(pool);
-    console.log(applied.length ? `Applied migrations: ${applied.join(', ')}` : 'Database schema is up to date.');
-  } finally {
-    await pool.end();
-  }
+  const { runCli } = await import('../cli/run.js');
+  await runCli(
+    async () => {
+      loadDotEnv();
+      const pool = createPool(loadConfig().db);
+      try {
+        const applied = await runMigrations(pool);
+        console.log(applied.length ? `Applied migrations: ${applied.join(', ')}` : 'Database schema is up to date.');
+      } finally {
+        await pool.end();
+      }
+    },
+    { usage: 'Usage: npm run migrate' },
+  );
 }
