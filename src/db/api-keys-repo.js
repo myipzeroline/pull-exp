@@ -48,6 +48,33 @@ export function createApiKeysRepo(db) {
       return rows.map(toRow);
     },
 
+    async get(id) {
+      const [rows] = await db.query(`SELECT ${COLUMNS} FROM api_keys WHERE id = ?`, [id]);
+      return rows[0] ? toRow(rows[0]) : null;
+    },
+
+    /** Change a key's name, allowed origins (empty = any) or per-minute limit (null = server default). */
+    async update(id, { name, allowedOrigins, rateLimitPerMin } = {}) {
+      const sets = [];
+      const params = [];
+      if (name !== undefined) {
+        sets.push('name = ?');
+        params.push(String(name).trim());
+      }
+      if (allowedOrigins !== undefined) {
+        const origins = [...new Set(allowedOrigins.map(normalizeOrigin))];
+        sets.push('allowed_origins = ?');
+        params.push(origins.length ? origins.join('\n') : null);
+      }
+      if (rateLimitPerMin !== undefined) {
+        sets.push('rate_limit_per_min = ?');
+        params.push(rateLimitPerMin);
+      }
+      if (!sets.length) return 0;
+      const [res] = await db.query(`UPDATE api_keys SET ${sets.join(', ')} WHERE id = ?`, [...params, id]);
+      return res.affectedRows;
+    },
+
     /** Revoke by numeric id or by displayed prefix. Returns how many keys were revoked. */
     async revoke(idOrPrefix) {
       const value = String(idOrPrefix).trim();

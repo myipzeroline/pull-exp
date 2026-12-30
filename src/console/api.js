@@ -1,0 +1,324 @@
+import QRCode from 'qrcode';
+import { ApiError } from '../api/errors.js';
+import { drawToJson, lotteryToJson, resultToJson, typeName } from '../api/serializers.js';
+import { isValidDateString, todayBangkok } from '../lib/time.js';
+import { safeEqual } from '../lib/security.js';
+import { SLUG_RE } from '../source/exphuay-parse.js';
+
+const LOGIN_PER_MIN = 10;
+const STALE_AFTER_SEC = 300;
+const PREFIX = '/admin/api';
+
+const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'integer', minimum: 1 } } };
+const slugParams = { type: 'object', required: ['slug'], properties: { slug: { type: 'string', pattern: SLUG_RE.source } } };
+const pageQuery = (maxLimit = 100, defLimit = 30) => ({
+  type: 'object',
+  properties: { page: { type: 'integer', minimum: 1, maximum: 100000, default: 1 }, limit: { type: 'integer', minimum: 1, maximum: maxLimit, default: defLimit } },
+});
+const body = (properties, required = []) => ({ type: 'object', additionalProperties: false, required, properties });
+const origins = { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 300 } };
+const rpm = { type: ['integer', 'null'], minimum: 1, maximum: 100000 };
+
+const keyToJson = (k) => ({
+  id: k.id, name: k.name, prefix: k.prefix, allowedOrigins: k.allowedOrigins, rateLimitPerMin: k.rateLimitPerMin,
+  isActive: k.isActive, requestCount: k.requestCount, lastUsedAt: k.lastUsedAt, createdAt: k.createdAt,
+});
+
+/** Host part of a URL or Host header with the default port dropped, for comparing an Origin with this server. */
+function hostOf(value, scheme = 'http') {
+  try {
+    return new URL(value.includes('://') ? value : `${scheme}://${value}`).host;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * JSON API behind the admin console. Session cookie + CSRF header + same-site Origin on every change,
+ * role check on every admin route; the UI only hides what the server already forbids.
+ */
+export function registerConsoleApi(app, { config, repos, auth, now = () => new Date() }) {
+  const secure = config.console.cookieSecure;
+  const COOKIE = secure ? '__Host-zl_sid' : 'zl_sid';
+  const maxAge = config.console.sessionMaxHours * 3600;
+
+  const readCookie = (req) => {
+    const m = new RegExp(`(?:^|;\\s*)${COOKIE.replace(/[-_]/g, (c) => `\\${c}`)}=([^;]+)`).exec(req.headers.cookie ?? '');
+    return m ? decodeURIComponent(m[1]) : null;
+  };
+  const setCookie = (reply, value, age) => reply.header('set-cookie',
+    `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict;${secure ? ' Secure;' : ''} Max-Age=${age}`);
+
+  const isConsole = (req) => req.url.startsWith(`${PREFIX}/`);
+
+  // nothing from the console API is ever cached
+  app.addHook('onSend', async (req, reply, payload) => {
+    if (isConsole(req)) reply.header('cache-control', 'no-store');
+    return payload;
+  });
+
+  // every change must come from this site's own page (in addition to SameSite=Strict and the CSRF header)
+  app.addHook('onRequest', async (req) => {
+    if (!isConsole(req) || req.method === 'GET' || req.method === 'HEAD') return;
+    const origin = req.headers.origin;
+    if (!origin) return;
+    const allowed = [req.headers.host, config.trustProxy ? req.headers['x-forwarded-host'] : null].filter(Boolean).map((h) => hostOf(h));
+    if (!allowed.includes(hostOf(origin))) throw new ApiError(403, 'bad_origin', 'คำขอไม่ถูกต้อง (origin) โหลดหน้าใหม่แล้วลองอีกครั้ง');
+  });
+
+  const attempts = new Map(); // ip -> { count, resetAt }
+  const throttleLogin = (ip) => {
+    const t = now().getTime();
+    let e = attempts.get(ip);
+    if (!e || e.resetAt <= t) {
+      if (attempts.size > 10000) for (const [k, v] of attempts) if (v.resetAt <= t) attempts.delete(k);
+      e = { count: 0, resetAt: t + 60_000 };
+      attempts.set(ip, e);
+    }
+    e.count += 1;
+    if (e.count > LOGIN_PER_MIN) throw new ApiError(429, 'RATE_LIMITED', 'ลองเข้าสู่ระบบบ่อยเกินไป รอ 1 นาทีแล้วลองใหม่');
+  };
+
+  /** Session, CSRF on changes, and the forced password change. */
+  const session = async (req) => {
+    const token = readCookie(req);
+    const found = await auth.authenticate(token);
+    if (!found) throw new ApiError(401, 'unauthorized', 'กรุณาเข้าสู่ระบบ');
+    if (!found.session.mfa_ok) throw new ApiError(401, 'mfa_required', 'กรุณายืนยันรหัส 2FA');
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !safeEqual(req.headers['x-csrf-token'], found.session.csrf)) {
+      throw new ApiError(403, 'csrf', 'คำขอไม่ถูกต้อง (CSRF) โหลดหน้าใหม่แล้วลองอีกครั้ง');
+    }
+    if (found.user.must_change_password && !req.routeOptions.config?.allowPasswordChange) {
+      throw new ApiError(403, 'password_change_required', 'ต้องเปลี่ยนรหัสผ่านก่อนใช้งาน');
+    }
+    req.user = found.user;
+    req.session = found.session;
+    req.token = token;
+  };
+  const admin = async (req) => {
+    if (req.user.role !== 'admin') throw new ApiError(403, 'forbidden', 'ทำได้เฉพาะ admin');
+  };
+  const authed = (...extra) => ({ preHandler: [session, ...extra] });
+  // console routes stay out of the public OpenAPI document
+  const route = (method, url, opts, handler) => app.route({
+    method, url: `${PREFIX}${url}`, ...opts, schema: { ...opts.schema, hide: true }, handler,
+  });
+  const actor = (req) => ({ id: req.user.id, email: req.user.email });
+
+  // ---------- sign in / out ----------
+
+  route('POST', '/login', {
+    schema: { body: body({ email: { type: 'string', maxLength: 200 }, password: { type: 'string', maxLength: 200 } }, ['email', 'password']) },
+  }, async (req, reply) => {
+    throttleLogin(req.ip);
+    const r = await auth.login({ email: req.body.email, password: req.body.password, ip: req.ip, userAgent: req.headers['user-agent'] });
+    setCookie(reply, r.token, maxAge);
+    return { ok: true, data: { mfaRequired: r.mfaRequired, user: r.user } };
+  });
+
+  route('POST', '/login/totp', { schema: { body: body({ code: { type: 'string', maxLength: 10 } }, ['code']) } }, async (req) => {
+    throttleLogin(req.ip);
+    await auth.verifyLoginTotp(readCookie(req), req.body.code, req.ip);
+    return { ok: true, data: null };
+  });
+
+  route('POST', '/logout', {}, async (req, reply) => {
+    await auth.logout(readCookie(req));
+    setCookie(reply, '', 0);
+    return { ok: true, data: null };
+  });
+
+  // ---------- my account ----------
+
+  route('GET', '/me', { ...authed(), config: { allowPasswordChange: true } }, async (req) => ({
+    ok: true,
+    data: { user: auth.publicUser(req.user), csrf: req.session.csrf },
+  }));
+
+  route('POST', '/me/password', {
+    ...authed(),
+    config: { allowPasswordChange: true },
+    schema: { body: body({ current: { type: 'string', maxLength: 200 }, next: { type: 'string', maxLength: 200 } }, ['current', 'next']) },
+  }, async (req) => {
+    await auth.changePassword(req.user, req.body.current, req.body.next, { keepSession: req.session.id, ip: req.ip });
+    return { ok: true, data: null };
+  });
+
+  route('POST', '/me/totp/setup', authed(), async (req) => {
+    const { secret, uri } = await auth.totpSetup(req.user);
+    const svg = await QRCode.toString(uri, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' });
+    return { ok: true, data: { secret, qr: `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}` } };
+  });
+
+  route('POST', '/me/totp/enable', { ...authed(), schema: { body: body({ code: { type: 'string', maxLength: 10 } }, ['code']) } }, async (req) => {
+    await auth.totpEnable(req.user, req.body.code, { ip: req.ip });
+    return { ok: true, data: null };
+  });
+
+  route('POST', '/me/totp/disable', { ...authed(), schema: { body: body({ password: { type: 'string', maxLength: 200 } }, ['password']) } }, async (req) => {
+    await auth.totpDisable(req.user, req.body.password, { ip: req.ip });
+    return { ok: true, data: null };
+  });
+
+  // ---------- data ----------
+
+  route('GET', '/overview', authed(), async () => {
+    const date = todayBangkok(now());
+    const [counts, jobs, draws, today, keys] = await Promise.all([
+      repos.lotteries.counts(), repos.jobStatus.all(), repos.draws.count(), repos.draws.byDate(date), repos.apiKeys.list(),
+    ]);
+    const byJob = Object.fromEntries(jobs.map((j) => [j.job, j]));
+    const lastPollAt = byJob['poll-latest']?.lastSuccessAt ?? null;
+    const lastPollAgeSec = lastPollAt ? Math.max(0, Math.round((now() - new Date(lastPollAt)) / 1000)) : null;
+    return {
+      ok: true,
+      data: {
+        date,
+        health: { status: lastPollAgeSec === null || lastPollAgeSec > STALE_AFTER_SEC ? 'degraded' : 'ok', lastPollAt, lastPollAgeSec },
+        jobs: byJob,
+        counts: {
+          lotteries: counts.total, active: counts.active, historySynced: counts.historySynced, draws, today: today.length,
+          keysActive: keys.filter((k) => k.isActive).length,
+          requests: keys.reduce((sum, k) => sum + k.requestCount, 0),
+        },
+        today: today.map(resultToJson),
+      },
+    };
+  });
+
+  route('GET', '/results', {
+    ...authed(),
+    schema: { querystring: { type: 'object', properties: { date: { type: 'string', maxLength: 10 }, type: { type: 'string', maxLength: 32 } } } },
+  }, async (req) => {
+    const date = req.query.date ?? todayBangkok(now());
+    if (!isValidDateString(date)) throw new ApiError(400, 'INVALID_REQUEST', 'วันที่ไม่ถูกต้อง (YYYY-MM-DD)');
+    const rows = await repos.draws.byDate(date, { type: req.query.type });
+    return { ok: true, data: { date, results: rows.map(resultToJson) } };
+  });
+
+  route('GET', '/lotteries', authed(), async () => {
+    const rows = await repos.lotteries.listWithStats();
+    return {
+      ok: true,
+      data: rows.map((l) => ({ ...lotteryToJson(l), lastDrawDate: l.lastDrawDate ?? null, draws: l.draws, historySynced: Boolean(l.historySyncedAt) })),
+    };
+  });
+
+  route('GET', '/lotteries/:slug', { ...authed(), schema: { params: slugParams } }, async (req) => {
+    const lottery = await repos.lotteries.get(req.params.slug);
+    if (!lottery) throw new ApiError(404, 'not_found', 'ไม่พบหวยนี้');
+    const latest = await repos.draws.latestFor(lottery.slug);
+    return { ok: true, data: { ...lotteryToJson(lottery), historySynced: Boolean(lottery.historySyncedAt), latest: latest ? drawToJson(latest) : null } };
+  });
+
+  route('GET', '/lotteries/:slug/results', { ...authed(), schema: { params: slugParams, querystring: pageQuery(100, 30) } }, async (req) => {
+    const { page, limit } = req.query;
+    const { items, total } = await repos.draws.history(req.params.slug, { page, limit });
+    return { ok: true, data: { items: items.map(drawToJson), page, limit, total, totalPages: Math.ceil(total / limit) } };
+  });
+
+  route('GET', '/jobs', authed(), async () => {
+    const [jobs, counts] = await Promise.all([repos.jobStatus.all(), repos.lotteries.counts()]);
+    return {
+      ok: true,
+      data: {
+        jobs,
+        counts,
+        source: {
+          baseUrl: config.scraper.baseUrl,
+          pollIntervalSec: config.scraper.pollIntervalMs / 1000,
+          historyIntervalHours: config.scraper.historyIntervalMs / 3_600_000,
+          minDelayMs: config.scraper.minDelayMs,
+        },
+      },
+    };
+  });
+
+  route('GET', '/types', authed(), async () => {
+    const rows = await repos.lotteries.countByType();
+    return { ok: true, data: rows.map((r) => ({ type: r.type, name: typeName(r.type), count: r.count })) };
+  });
+
+  // ---------- API keys ----------
+
+  route('GET', '/keys', authed(), async () => ({ ok: true, data: (await repos.apiKeys.list()).map(keyToJson) }));
+
+  route('POST', '/keys', {
+    ...authed(admin),
+    schema: { body: body({ name: { type: 'string', minLength: 1, maxLength: 128 }, allowedOrigins: origins, rateLimitPerMin: rpm }, ['name']) },
+  }, async (req) => {
+    const name = req.body.name.trim();
+    if (!name) throw new ApiError(400, 'INVALID_REQUEST', 'ใส่ชื่อ key');
+    const created = await withOriginCheck(() => repos.apiKeys.create({
+      name, allowedOrigins: req.body.allowedOrigins ?? [], rateLimitPerMin: req.body.rateLimitPerMin ?? null,
+    }));
+    await repos.audit.record({ actor: actor(req), action: 'key.create', target: `#${created.id} ${name}`, details: { prefix: created.prefix }, ip: req.ip });
+    return { ok: true, data: created };
+  });
+
+  route('PATCH', '/keys/:id', {
+    ...authed(admin),
+    schema: { params: idParams, body: body({ name: { type: 'string', minLength: 1, maxLength: 128 }, allowedOrigins: origins, rateLimitPerMin: rpm }) },
+  }, async (req) => {
+    const before = await repos.apiKeys.get(req.params.id);
+    if (!before) throw new ApiError(404, 'not_found', 'ไม่พบ key นี้');
+    await withOriginCheck(() => repos.apiKeys.update(req.params.id, req.body));
+    const after = await repos.apiKeys.get(req.params.id);
+    const changes = {};
+    for (const f of ['name', 'allowedOrigins', 'rateLimitPerMin']) {
+      if (JSON.stringify(before[f]) !== JSON.stringify(after[f])) changes[f] = [before[f], after[f]];
+    }
+    if (Object.keys(changes).length) {
+      await repos.audit.record({ actor: actor(req), action: 'key.update', target: `#${after.id} ${after.name}`, details: changes, ip: req.ip });
+    }
+    return { ok: true, data: keyToJson(after) };
+  });
+
+  route('POST', '/keys/:id/revoke', { ...authed(admin), schema: { params: idParams } }, async (req) => {
+    const key = await repos.apiKeys.get(req.params.id);
+    if (!key || !key.isActive || !(await repos.apiKeys.revoke(req.params.id))) throw new ApiError(404, 'not_found', 'ไม่พบ key ที่ยังใช้งานอยู่');
+    await repos.audit.record({ actor: actor(req), action: 'key.revoke', target: `#${key.id} ${key.name}`, ip: req.ip });
+    return { ok: true, data: null };
+  });
+
+  // ---------- team ----------
+
+  route('GET', '/users', authed(admin), async () => ({ ok: true, data: await auth.listUsers() }));
+
+  route('POST', '/users', {
+    ...authed(admin),
+    schema: { body: body({ email: { type: 'string', maxLength: 200 }, name: { type: 'string', maxLength: 150 }, role: { type: 'string', enum: ['admin', 'viewer'] } }, ['email', 'name', 'role']) },
+  }, async (req) => ({ ok: true, data: await auth.createUser(req.body, actor(req), req.ip) }));
+
+  route('PATCH', '/users/:id', {
+    ...authed(admin),
+    schema: { params: idParams, body: body({ name: { type: 'string', maxLength: 150 }, role: { type: 'string', enum: ['admin', 'viewer'] }, isActive: { type: 'boolean' } }) },
+  }, async (req) => ({ ok: true, data: await auth.updateUser(req.params.id, req.body, actor(req), req.ip) }));
+
+  route('POST', '/users/:id/reset-password', { ...authed(admin), schema: { params: idParams } }, async (req) => ({
+    ok: true, data: { password: await auth.resetPassword(req.params.id, actor(req), req.ip) },
+  }));
+
+  route('POST', '/users/:id/reset-totp', { ...authed(admin), schema: { params: idParams } }, async (req) => {
+    await auth.resetTotp(req.params.id, actor(req), req.ip);
+    return { ok: true, data: null };
+  });
+
+  // ---------- change log ----------
+
+  route('GET', '/audit', { ...authed(), schema: { querystring: pageQuery(100, 50) } }, async (req) => {
+    const { page, limit } = req.query;
+    const { items, total } = await repos.audit.list({ page, limit });
+    return { ok: true, data: items, meta: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+  });
+}
+
+/** The repository rejects a bad origin with a plain Error; answer it as a 400. */
+async function withOriginCheck(fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    if (/^Invalid origin/.test(err.message)) throw new ApiError(400, 'invalid_origin', `${err.message.replace(/^Invalid origin/, 'โดเมนไม่ถูกต้อง')}`);
+    throw err;
+  }
+}

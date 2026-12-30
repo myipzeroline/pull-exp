@@ -1,0 +1,496 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-30T09:37:00.460Z",
+  "title": "Design System: zeroLotto console",
+  "extensions": {
+    "colorMeta": {
+      "ground-lilac-mist": {
+        "role": "neutral",
+        "displayName": "Lilac Mist Ground",
+        "canonical": "oklch(0.972 0.004 293)",
+        "tonalRamp": [
+          "oklch(0.15 0.001 293)",
+          "oklch(0.26 0.002 293)",
+          "oklch(0.37 0.003 293)",
+          "oklch(0.48 0.004 293)",
+          "oklch(0.6 0.004 293)",
+          "oklch(0.72 0.002 293)",
+          "oklch(0.84 0.001 293)",
+          "oklch(0.95 0.001 293)"
+        ]
+      },
+      "surface-paper": {
+        "role": "neutral",
+        "displayName": "Paper",
+        "canonical": "oklch(1 0 0)",
+        "tonalRamp": [
+          "oklch(0.15 0.000 0)",
+          "oklch(0.26 0.000 0)",
+          "oklch(0.37 0.000 0)",
+          "oklch(0.48 0.000 0)",
+          "oklch(0.6 0.000 0)",
+          "oklch(0.72 0.000 0)",
+          "oklch(0.84 0.000 0)",
+          "oklch(0.95 0.000 0)"
+        ]
+      },
+      "surface-tint": {
+        "role": "neutral",
+        "displayName": "Tint",
+        "canonical": "oklch(0.958 0.005 293)",
+        "tonalRamp": [
+          "oklch(0.15 0.002 293)",
+          "oklch(0.26 0.003 293)",
+          "oklch(0.37 0.004 293)",
+          "oklch(0.48 0.005 293)",
+          "oklch(0.6 0.005 293)",
+          "oklch(0.72 0.003 293)",
+          "oklch(0.84 0.002 293)",
+          "oklch(0.95 0.001 293)"
+        ]
+      },
+      "surface-selected": {
+        "role": "neutral",
+        "displayName": "Selected",
+        "canonical": "oklch(0.93 0.006 293)",
+        "tonalRamp": [
+          "oklch(0.15 0.002 293)",
+          "oklch(0.26 0.004 293)",
+          "oklch(0.37 0.005 293)",
+          "oklch(0.48 0.006 293)",
+          "oklch(0.6 0.005 293)",
+          "oklch(0.72 0.004 293)",
+          "oklch(0.84 0.002 293)",
+          "oklch(0.95 0.001 293)"
+        ]
+      },
+      "hairline": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "oklch(0.905 0.006 293)",
+        "tonalRamp": [
+          "oklch(0.15 0.002 293)",
+          "oklch(0.26 0.004 293)",
+          "oklch(0.37 0.005 293)",
+          "oklch(0.48 0.006 293)",
+          "oklch(0.6 0.005 293)",
+          "oklch(0.72 0.004 293)",
+          "oklch(0.84 0.002 293)",
+          "oklch(0.95 0.001 293)"
+        ]
+      },
+      "hairline-strong": {
+        "role": "neutral",
+        "displayName": "Hairline Strong",
+        "canonical": "oklch(0.84 0.008 293)",
+        "tonalRamp": [
+          "oklch(0.15 0.003 293)",
+          "oklch(0.26 0.005 293)",
+          "oklch(0.37 0.007 293)",
+          "oklch(0.48 0.008 293)",
+          "oklch(0.6 0.007 293)",
+          "oklch(0.72 0.005 293)",
+          "oklch(0.84 0.003 293)",
+          "oklch(0.95 0.001 293)"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "oklch(0.23 0.012 293)",
+        "tonalRamp": [
+          "oklch(0.15 0.004 293)",
+          "oklch(0.26 0.007 293)",
+          "oklch(0.37 0.010 293)",
+          "oklch(0.48 0.012 293)",
+          "oklch(0.6 0.011 293)",
+          "oklch(0.72 0.007 293)",
+          "oklch(0.84 0.004 293)",
+          "oklch(0.95 0.002 293)"
+        ]
+      },
+      "ink-muted": {
+        "role": "neutral",
+        "displayName": "Ink Muted",
+        "canonical": "oklch(0.43 0.012 293)",
+        "tonalRamp": [
+          "oklch(0.15 0.004 293)",
+          "oklch(0.26 0.007 293)",
+          "oklch(0.37 0.010 293)",
+          "oklch(0.48 0.012 293)",
+          "oklch(0.6 0.011 293)",
+          "oklch(0.72 0.007 293)",
+          "oklch(0.84 0.004 293)",
+          "oklch(0.95 0.002 293)"
+        ]
+      },
+      "zero-purple": {
+        "role": "primary",
+        "displayName": "Zero Purple",
+        "canonical": "oklch(0.441 0.227 293)",
+        "tonalRamp": [
+          "oklch(0.15 0.079 293)",
+          "oklch(0.26 0.136 293)",
+          "oklch(0.37 0.193 293)",
+          "oklch(0.48 0.227 293)",
+          "oklch(0.6 0.204 293)",
+          "oklch(0.72 0.141 293)",
+          "oklch(0.84 0.079 293)",
+          "oklch(0.95 0.032 293)"
+        ]
+      },
+      "zero-purple-deep": {
+        "role": "primary",
+        "displayName": "Zero Purple Deep",
+        "canonical": "oklch(0.39 0.2 293)",
+        "tonalRamp": [
+          "oklch(0.15 0.070 293)",
+          "oklch(0.26 0.120 293)",
+          "oklch(0.37 0.170 293)",
+          "oklch(0.48 0.200 293)",
+          "oklch(0.6 0.180 293)",
+          "oklch(0.72 0.124 293)",
+          "oklch(0.84 0.070 293)",
+          "oklch(0.95 0.028 293)"
+        ]
+      },
+      "status-ok": {
+        "role": "state",
+        "displayName": "Ok",
+        "canonical": "oklch(0.47 0.12 150)",
+        "tonalRamp": [
+          "oklch(0.15 0.042 150)",
+          "oklch(0.26 0.072 150)",
+          "oklch(0.37 0.102 150)",
+          "oklch(0.48 0.120 150)",
+          "oklch(0.6 0.108 150)",
+          "oklch(0.72 0.074 150)",
+          "oklch(0.84 0.042 150)",
+          "oklch(0.95 0.017 150)"
+        ]
+      },
+      "status-ok-bg": {
+        "role": "state",
+        "displayName": "Ok Background",
+        "canonical": "oklch(0.95 0.04 150)",
+        "tonalRamp": [
+          "oklch(0.15 0.014 150)",
+          "oklch(0.26 0.024 150)",
+          "oklch(0.37 0.034 150)",
+          "oklch(0.48 0.040 150)",
+          "oklch(0.6 0.036 150)",
+          "oklch(0.72 0.025 150)",
+          "oklch(0.84 0.014 150)",
+          "oklch(0.95 0.006 150)"
+        ]
+      },
+      "status-wait": {
+        "role": "state",
+        "displayName": "Wait",
+        "canonical": "oklch(0.47 0.1 70)",
+        "tonalRamp": [
+          "oklch(0.15 0.035 70)",
+          "oklch(0.26 0.060 70)",
+          "oklch(0.37 0.085 70)",
+          "oklch(0.48 0.100 70)",
+          "oklch(0.6 0.090 70)",
+          "oklch(0.72 0.062 70)",
+          "oklch(0.84 0.035 70)",
+          "oklch(0.95 0.014 70)"
+        ]
+      },
+      "status-wait-bg": {
+        "role": "state",
+        "displayName": "Wait Background",
+        "canonical": "oklch(0.955 0.05 85)",
+        "tonalRamp": [
+          "oklch(0.15 0.017 85)",
+          "oklch(0.26 0.030 85)",
+          "oklch(0.37 0.043 85)",
+          "oklch(0.48 0.050 85)",
+          "oklch(0.6 0.045 85)",
+          "oklch(0.72 0.031 85)",
+          "oklch(0.84 0.017 85)",
+          "oklch(0.95 0.007 85)"
+        ]
+      },
+      "status-err": {
+        "role": "state",
+        "displayName": "Err",
+        "canonical": "oklch(0.48 0.18 27)",
+        "tonalRamp": [
+          "oklch(0.15 0.063 27)",
+          "oklch(0.26 0.108 27)",
+          "oklch(0.37 0.153 27)",
+          "oklch(0.48 0.180 27)",
+          "oklch(0.6 0.162 27)",
+          "oklch(0.72 0.112 27)",
+          "oklch(0.84 0.063 27)",
+          "oklch(0.95 0.025 27)"
+        ]
+      },
+      "status-err-bg": {
+        "role": "state",
+        "displayName": "Err Background",
+        "canonical": "oklch(0.958 0.025 25)",
+        "tonalRamp": [
+          "oklch(0.15 0.009 25)",
+          "oklch(0.26 0.015 25)",
+          "oklch(0.37 0.021 25)",
+          "oklch(0.48 0.025 25)",
+          "oklch(0.6 0.023 25)",
+          "oklch(0.72 0.015 25)",
+          "oklch(0.84 0.009 25)",
+          "oklch(0.95 0.004 25)"
+        ]
+      },
+      "status-info": {
+        "role": "state",
+        "displayName": "Info",
+        "canonical": "oklch(0.45 0.11 255)",
+        "tonalRamp": [
+          "oklch(0.15 0.038 255)",
+          "oklch(0.26 0.066 255)",
+          "oklch(0.37 0.093 255)",
+          "oklch(0.48 0.110 255)",
+          "oklch(0.6 0.099 255)",
+          "oklch(0.72 0.068 255)",
+          "oklch(0.84 0.038 255)",
+          "oklch(0.95 0.015 255)"
+        ]
+      },
+      "status-info-bg": {
+        "role": "state",
+        "displayName": "Info Background",
+        "canonical": "oklch(0.955 0.025 255)",
+        "tonalRamp": [
+          "oklch(0.15 0.009 255)",
+          "oklch(0.26 0.015 255)",
+          "oklch(0.37 0.021 255)",
+          "oklch(0.48 0.025 255)",
+          "oklch(0.6 0.023 255)",
+          "oklch(0.72 0.015 255)",
+          "oklch(0.84 0.009 255)",
+          "oklch(0.95 0.004 255)"
+        ]
+      },
+      "focus-ring": {
+        "role": "state",
+        "displayName": "Focus",
+        "canonical": "oklch(0.55 0.16 255)",
+        "tonalRamp": [
+          "oklch(0.15 0.056 255)",
+          "oklch(0.26 0.096 255)",
+          "oklch(0.37 0.136 255)",
+          "oklch(0.48 0.160 255)",
+          "oklch(0.6 0.144 255)",
+          "oklch(0.72 0.099 255)",
+          "oklch(0.84 0.056 255)",
+          "oklch(0.95 0.022 255)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Page titles, with a muted same-line subtitle."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Section and dialog headings."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "All running text; notes at 13.5px capped at 72ch."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Table headers, field labels, badges, group bands."
+      },
+      "numeral": {
+        "displayName": "Numeral",
+        "purpose": "The prize number on a result row (tabular)."
+      },
+      "numeral-hero": {
+        "displayName": "Numeral Hero",
+        "purpose": "The newest draw on a lottery's page."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "API keys, slugs, codes, IPs only."
+      }
+    },
+    "shadows": [
+      {
+        "name": "menu",
+        "value": "0 12px 32px oklch(0.23 0.012 293 / .14)",
+        "purpose": "Dropdown panels."
+      },
+      {
+        "name": "dialog",
+        "value": "0 24px 64px oklch(0.23 0.012 293 / .22)",
+        "purpose": "Modals over a 40% ink backdrop."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease",
+        "value": "cubic-bezier(.16,1,.3,1)",
+        "purpose": "Dialog pop, drawer, toast."
+      },
+      {
+        "name": "page-in",
+        "value": "opacity 0.22s ease-out",
+        "purpose": "A page appearing after navigation."
+      },
+      {
+        "name": "arrive",
+        "value": "background ok-bg → transparent over 2.4s",
+        "purpose": "A result that just arrived (state, not decoration)."
+      },
+      {
+        "name": "live-pulse",
+        "value": "2.4s ring pulse on the live dot",
+        "purpose": "Auto-refresh is on."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "xs",
+        "value": "359px"
+      },
+      {
+        "name": "sm",
+        "value": "560px"
+      },
+      {
+        "name": "md",
+        "value": "640px"
+      },
+      {
+        "name": "lg",
+        "value": "960px"
+      },
+      {
+        "name": "xl",
+        "value": "1060px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one action that matters on a page (e.g. สร้าง API key).",
+      "html": "<button class=\"ds-btn ds-btn-primary\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"><path d=\"M12 5v14M5 12h14\"/></svg>สร้าง API key</button>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:0 14px;border-radius:8px;border:1px solid oklch(0.84 0.008 293);background:oklch(1 0 0);color:oklch(0.23 0.012 293);font:600 15px/1 system-ui,-apple-system,\"Segoe UI\",\"Noto Sans Thai\",\"Sukhumvit Set\",\"Leelawadee UI\",Roboto,sans-serif;cursor:pointer;transition:background-color .15s ease-out}.ds-btn-primary{background:oklch(0.441 0.227 293);border-color:oklch(0.441 0.227 293);color:#fff}.ds-btn-primary:hover{background:oklch(0.39 0.2 293);border-color:oklch(0.39 0.2 293)}.ds-btn:focus-visible{outline:2px solid oklch(0.55 0.16 255);outline-offset:2px}.ds-btn:active{filter:brightness(.95)}"
+    },
+    {
+      "name": "Default Button",
+      "kind": "button",
+      "refersTo": "button-default",
+      "description": "Secondary actions (แก้ไข, ยกเลิก in dialogs).",
+      "html": "<button class=\"ds-btn2\">แก้ไข</button>",
+      "css": ".ds-btn2{min-height:40px;padding:0 14px;border-radius:8px;border:1px solid oklch(0.84 0.008 293);background:oklch(1 0 0);color:oklch(0.23 0.012 293);font:600 15px/1 system-ui,-apple-system,\"Segoe UI\",\"Noto Sans Thai\",\"Sukhumvit Set\",\"Leelawadee UI\",Roboto,sans-serif;cursor:pointer}.ds-btn2:hover{background:oklch(0.958 0.005 293)}.ds-btn2:focus-visible{outline:2px solid oklch(0.55 0.16 255);outline-offset:2px}.ds-btn2:active{background:oklch(0.93 0.006 293)}"
+    },
+    {
+      "name": "Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Text, email, password and number fields with a label above.",
+      "html": "<label class=\"ds-field\"><span>อีเมล</span><input class=\"ds-inp\" type=\"email\" placeholder=\"you@example.com\"></label>",
+      "css": ".ds-field{display:grid;gap:6px;font:500 13.5px/1.4 system-ui,-apple-system,\"Segoe UI\",\"Noto Sans Thai\",\"Sukhumvit Set\",\"Leelawadee UI\",Roboto,sans-serif;color:oklch(0.43 0.012 293)}.ds-inp{min-height:42px;padding:0 12px;border:1px solid oklch(0.84 0.008 293);border-radius:8px;background:oklch(1 0 0);color:oklch(0.23 0.012 293);font:400 15px system-ui,-apple-system,\"Segoe UI\",\"Noto Sans Thai\",\"Sukhumvit Set\",\"Leelawadee UI\",Roboto,sans-serif}.ds-inp:hover{border-color:oklch(0.43 0.012 293)}.ds-inp:focus-visible{outline:2px solid oklch(0.55 0.16 255);outline-offset:2px}"
+    },
+    {
+      "name": "Filter Chips",
+      "kind": "chip",
+      "refersTo": "chip",
+      "description": "Type filters on results and lotteries; pressed inverts to ink.",
+      "html": "<div class=\"ds-chips\"><button class=\"ds-chip\" aria-pressed=\"true\">ทั้งหมด</button><button class=\"ds-chip\" aria-pressed=\"false\">หวยลาว <span>34</span></button></div>",
+      "css": ".ds-chips{display:flex;gap:6px;flex-wrap:wrap}.ds-chip{min-height:34px;padding:0 13px;border-radius:999px;border:1px solid oklch(0.84 0.008 293);background:oklch(1 0 0);color:oklch(0.23 0.012 293);font:600 13.5px system-ui,-apple-system,\"Segoe UI\",\"Noto Sans Thai\",\"Sukhumvit Set\",\"Leelawadee UI\",Roboto,sans-serif;cursor:pointer}.ds-chip span{font-weight:500;opacity:.75;margin-left:4px}.ds-chip:hover{background:oklch(0.958 0.005 293)}.ds-chip[aria-pressed=true]{background:oklch(0.23 0.012 293);border-color:oklch(0.23 0.012 293);color:#fff}.ds-chip:focus-visible{outline:2px solid oklch(0.55 0.16 255);outline-offset:2px}"
+    },
+    {
+      "name": "Status Badge",
+      "kind": "chip",
+      "refersTo": "badge-ok",
+      "description": "A status word in a tinted pill; never color alone.",
+      "html": "<span class=\"ds-badge ds-ok\">ทำงานปกติ</span> <span class=\"ds-badge ds-wait\">กำลังดึง</span>",
+      "css": ".ds-badge{display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border-radius:999px;font:600 12.5px system-ui,-apple-system,\"Segoe UI\",\"Noto Sans Thai\",\"Sukhumvit Set\",\"Leelawadee UI\",Roboto,sans-serif}.ds-badge::before{content:\"\";width:6px;height:6px;border-radius:50%;background:currentColor}.ds-ok{background:oklch(0.95 0.04 150);color:oklch(0.47 0.12 150)}.ds-wait{background:oklch(0.955 0.05 85);color:oklch(0.47 0.1 70)}"
+    },
+    {
+      "name": "Navigation",
+      "kind": "nav",
+      "refersTo": "nav-item-current",
+      "description": "Sectioned sidebar navigation; the current page in purple.",
+      "html": "<nav class=\"ds-nav\"><div class=\"ds-nav-title\">หลัก</div><a href=\"#\" aria-current=\"page\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><rect x=\"3\" y=\"3\" width=\"7\" height=\"9\" rx=\"1.5\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"5\" rx=\"1.5\"/><rect x=\"14\" y=\"12\" width=\"7\" height=\"9\" rx=\"1.5\"/><rect x=\"3\" y=\"16\" width=\"7\" height=\"5\" rx=\"1.5\"/></svg>ภาพรวม</a><a href=\"#\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><circle cx=\"7.5\" cy=\"15.5\" r=\"4.5\"/><path d=\"M10.7 12.3 21 2M17 6l3 3M14 9l2 2\"/></svg>API keys</a></nav>",
+      "css": ".ds-nav{display:grid;gap:2px;width:220px;font:500 15px system-ui,-apple-system,\"Segoe UI\",\"Noto Sans Thai\",\"Sukhumvit Set\",\"Leelawadee UI\",Roboto,sans-serif}.ds-nav-title{font-size:12px;font-weight:600;color:oklch(0.43 0.012 293);padding:12px 10px 4px}.ds-nav a{display:flex;align-items:center;gap:10px;min-height:38px;padding:0 10px;border-radius:8px;color:oklch(0.23 0.012 293);text-decoration:none}.ds-nav a svg{color:oklch(0.43 0.012 293)}.ds-nav a:hover{background:oklch(0.958 0.005 293)}.ds-nav a[aria-current=page]{background:oklch(0.93 0.006 293);font-weight:700;color:oklch(0.441 0.227 293)}.ds-nav a[aria-current=page] svg{color:oklch(0.441 0.227 293)}.ds-nav a:focus-visible{outline:2px solid oklch(0.55 0.16 255);outline-offset:2px}"
+    },
+    {
+      "name": "Health Line",
+      "kind": "custom",
+      "refersTo": "section",
+      "description": "Signature: system health as a status word plus one sentence, then a facts line.",
+      "html": "<div class=\"ds-section\"><div class=\"ds-health\"><span class=\"ds-hb\">ทำงานปกติ</span><strong>ดึงผลล่าสุดสำเร็จ 4 วินาทีที่แล้ว</strong></div><div class=\"ds-facts\">ผลวันนี้ <b>83 หวย</b> ประวัติย้อนหลังครบ <b>43/143 หวย</b></div></div>",
+      "css": ".ds-section{background:oklch(1 0 0);border:1px solid oklch(0.905 0.006 293);border-radius:12px;padding:18px;font:400 15px/1.55 system-ui,-apple-system,\"Segoe UI\",\"Noto Sans Thai\",\"Sukhumvit Set\",\"Leelawadee UI\",Roboto,sans-serif;color:oklch(0.23 0.012 293)}.ds-health{display:flex;gap:14px;align-items:center;flex-wrap:wrap}.ds-hb{padding:4px 11px;border-radius:999px;background:oklch(0.95 0.04 150);color:oklch(0.47 0.12 150);font-weight:600;font-size:13.5px}.ds-facts{display:flex;gap:18px;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px solid oklch(0.905 0.006 293);font-size:13.5px;color:oklch(0.43 0.012 293)}.ds-facts b{color:oklch(0.23 0.012 293);font-variant-numeric:tabular-nums}"
+    },
+    {
+      "name": "Result Row",
+      "kind": "custom",
+      "refersTo": "section",
+      "description": "Signature: lottery name left, captioned tabular numerals right.",
+      "html": "<div class=\"ds-res\"><div class=\"ds-res-name\"><a href=\"#\">ลาว VIP</a><span>ออกผล 21:30 น.</span></div><div class=\"ds-nums\"><div class=\"ds-n ds-main\"><span>ผลรางวัล</span><b>83120</b></div><div class=\"ds-n\"><span>3 ตัวบน</span><b>120</b></div><div class=\"ds-n\"><span>2 ตัวล่าง</span><b>31</b></div></div></div>",
+      "css": ".ds-res{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 14px;align-items:center;padding:11px 18px;border-bottom:1px solid oklch(0.905 0.006 293);background:oklch(1 0 0);font:400 15px system-ui,-apple-system,\"Segoe UI\",\"Noto Sans Thai\",\"Sukhumvit Set\",\"Leelawadee UI\",Roboto,sans-serif;width:420px}.ds-res-name{display:grid;gap:1px}.ds-res-name a{color:oklch(0.23 0.012 293);font-weight:650;text-decoration:none}.ds-res-name a:hover{color:oklch(0.441 0.227 293);text-decoration:underline}.ds-res-name a:focus-visible{outline:2px solid oklch(0.55 0.16 255);outline-offset:2px}.ds-res-name span{font-size:12.5px;color:oklch(0.43 0.012 293)}.ds-nums{display:flex;gap:18px;align-items:flex-end}.ds-n{display:grid;justify-items:end}.ds-n span{font-size:11.5px;color:oklch(0.43 0.012 293)}.ds-n b{font-size:16px;letter-spacing:.04em;font-variant-numeric:tabular-nums}.ds-main b{font-size:21px;letter-spacing:.06em}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Results Desk",
+    "overview": "The console is a desk where lottery results land. Each row's largest, clearest elements are its lottery name, draw date and drawn numbers. System health is a sentence with a status word, never a dashboard of metric tiles. The world is inherited from the owner's abateleg console, so zeroLotto is a sibling of the ZERO-family products:\n- calm neutral ground faintly tinted toward purple,\n- white working surfaces drawn with 1px hairlines,\n- one saturated purple that only means \"act here\" or \"you are here\".\n\nFamiliarity is the point. The console uses standard admin patterns, all from abateleg:\n- a 248px sidebar with titled sections,\n- a sticky top bar,\n- `<dialog>` modals,\n- a bottom toast,\n- tables that scroll on phones.\n\nCraft shows in precision: tabular numerals, status that always carries a word, skeletons instead of spinners, and empty states that say what will happen. Rejected: SaaS hero metrics, gradient charts, card grids of KPIs, and anything that leaves a number or a status ambiguous.",
+    "keyCharacteristics": [
+      "One sans family (system stack with Thai fallbacks) for everything. Mono is used only for keys, slugs, codes and IPs.",
+      "Numbers first: prize numbers are set at 21px (44px for the newest draw) in bold tabular figures with open tracking.",
+      "Restrained color: neutrals tinted 293°, one accent, and four state hues that always appear with a word.",
+      "Flat surfaces separated by hairlines. Only floating layers (menus, dialogs) cast a soft shadow.",
+      "Thai copy with English only for technical terms (API key, slug, origin)."
+    ],
+    "rules": [
+      {
+        "name": "The One Accent Rule",
+        "body": "Zero Purple marks only an action or the current place. It never colors data, numbers or decoration.",
+        "section": "colors"
+      },
+      {
+        "name": "The Word Not Hue Rule",
+        "body": "A state is always written: \"ทำงานปกติ\", \"ยกเลิกแล้ว\", \"กำลังดึง\". The chip's color only reinforces the word.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Rule",
+        "body": "Every number that can change is set with tabular figures, so columns of results align digit for digit.",
+        "section": "typography"
+      }
+    ],
+    "dos": [
+      "**Do** make the lottery name, draw date and drawn numbers the most prominent content of any row or page.",
+      "**Do** write every status as a word inside its chip (ok/wait/err/info hues only reinforce it).",
+      "**Do** set changing numbers in tabular figures (`font-variant-numeric: tabular-nums`).",
+      "**Do** reserve Zero Purple (oklch(0.441 0.227 293)) for the primary action and the current navigation item.",
+      "**Do** show one-time secrets (API keys, temporary passwords) once, in the reveal dialog, with a copy button.",
+      "**Do** let wide tables scroll horizontally on phones and hide minor columns with `.hide-sm`.",
+      "**Do** honor `prefers-reduced-motion` (all animation off) and keep the 2px focus ring visible."
+    ],
+    "donts": [
+      "**Don't** build hero metric tiles, KPI card grids, gradient charts, sparklines or progress rings.",
+      "**Don't** use color alone for state, or Zero Purple for data.",
+      "**Don't** use `overflow-wrap: anywhere` in table cells: it lets Thai names break per character on phones.",
+      "**Don't** use emoji or text glyphs as icons. Use the 24×24, 2px-stroke line icons in `ui.js`.",
+      "**Don't** add inline scripts or styles (the strict CSP forbids them) or external fonts or CDNs.",
+      "**Don't** invent a zeroLotto logo image. The text wordmark stands in until a real one exists."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "077717c1a8d09136333ca5590ac04e2059fb585c6473237ec7341d4583b52db7"
+  }
+}

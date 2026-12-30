@@ -11,3 +11,6 @@ coverage/
 
 # local agent workspace (ledger, logs)
 .superpowers/
+
+# screenshot captures from npm run shots
+.impeccable/review/

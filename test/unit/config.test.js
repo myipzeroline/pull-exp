@@ -52,6 +52,19 @@ test('refuses impolite scraping settings below the floors', () => {
   assert.throws(() => loadConfig({ ...DB_ENV, SCRAPER_MIN_DELAY_MS: '100' }), /SCRAPER_MIN_DELAY_MS/);
 });
 
+test('the console is off until CONSOLE_SECRET is set, then uses safe defaults', () => {
+  assert.equal(loadConfig({ ...DB_ENV }).console.enabled, false);
+  const secret = Buffer.alloc(32, 7).toString('base64');
+  const c = loadConfig({ ...DB_ENV, CONSOLE_SECRET: secret });
+  assert.deepEqual(c.console, { enabled: true, secret, sessionIdleMin: 60, sessionMaxHours: 12, cookieSecure: false });
+  assert.equal(loadConfig({ ...DB_ENV, CONSOLE_SECRET: secret, NODE_ENV: 'production' }).console.cookieSecure, true);
+  assert.equal(loadConfig({ ...DB_ENV, CONSOLE_SECRET: secret, NODE_ENV: 'production', COOKIE_SECURE: 'false' }).console.cookieSecure, false);
+});
+
+test('a CONSOLE_SECRET that is not 32 bytes of base64 is rejected', () => {
+  assert.throws(() => loadConfig({ ...DB_ENV, CONSOLE_SECRET: 'too-short' }), /CONSOLE_SECRET/);
+});
+
 test('rejects non-numeric numbers instead of silently using NaN', () => {
   assert.throws(() => loadConfig({ ...DB_ENV, PORT: 'abc' }), /PORT/);
 });

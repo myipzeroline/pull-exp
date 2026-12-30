@@ -8,6 +8,8 @@ import { createFetcher } from './source/fetcher.js';
 import { createPollLatest } from './jobs/poll-latest.js';
 import { createSyncHistory } from './jobs/sync-history.js';
 import { startScheduler } from './jobs/scheduler.js';
+import { createAuth } from './console/auth.js';
+import { createVault } from './lib/security.js';
 
 const SHUTDOWN_TIMEOUT_MS = 20000;
 
@@ -32,8 +34,13 @@ async function main() {
   let scheduler;
 
   if (config.role !== 'worker') {
-    app = await buildApp({ config, repos });
+    const auth = config.console.enabled
+      ? createAuth({ db: pool, vault: createVault(config.console.secret), audit: repos.audit, settings: config.console })
+      : null;
+    if (!auth) log.warn('admin console is off: set CONSOLE_SECRET in .env to enable /admin');
+    app = await buildApp({ config, repos, auth });
     await app.listen({ host: config.host, port: config.port });
+    if (auth) log.info({ url: `http://localhost:${config.port}/admin` }, 'admin console ready');
   }
 
   if (config.role !== 'api') {

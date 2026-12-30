@@ -13,6 +13,8 @@ import { ApiError, errorBody } from './errors.js';
 import healthRoutes from './routes/health.js';
 import lotteryRoutes from './routes/lotteries.js';
 import resultRoutes from './routes/results.js';
+import { registerConsoleApi } from '../console/api.js';
+import { registerConsoleStatic } from '../console/static.js';
 
 const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
 
@@ -27,7 +29,7 @@ const isV1 = (url) => url.split('?')[0].startsWith('/v1/');
  * Build the Fastify app (not listening). `repos` is the data layer from src/db (or a test double);
  * `now` is injectable for tests. Pass `logger: false` to silence logs or pino options to customise them.
  */
-export async function buildApp({ config, repos, logger = true, now = () => new Date() }) {
+export async function buildApp({ config, repos, logger = true, now = () => new Date(), auth = null }) {
   const app = Fastify({
     logger: logger
       ? {
@@ -127,6 +129,12 @@ export async function buildApp({ config, repos, logger = true, now = () => new D
   await app.register(healthRoutes, routeOptions);
   await app.register(lotteryRoutes, routeOptions);
   await app.register(resultRoutes, routeOptions);
+
+  // admin console (only with CONSOLE_SECRET set and an auth service)
+  if (config.console?.enabled && auth) {
+    registerConsoleApi(app, { config, repos, auth, now });
+    registerConsoleStatic(app);
+  }
 
   app.get('/openapi.json', { schema: { hide: true } }, async () => app.swagger());
   app.get('/', { schema: { hide: true } }, async () => ({

@@ -67,6 +67,11 @@ export function loadConfig(env = process.env) {
     }
   };
 
+  const consoleSecret = raw('CONSOLE_SECRET')?.trim();
+  if (consoleSecret !== undefined && Buffer.from(consoleSecret, 'base64').length !== 32) {
+    problems.push('CONSOLE_SECRET must be 32 random bytes in base64 (generate: node -e "console.log(crypto.randomBytes(32).toString(\'base64\'))")');
+  }
+
   const corsRaw = str('CORS_ORIGINS', '*');
   const corsOrigins = corsRaw === '*' ? '*' : corsRaw.split(',').map((s) => s.trim()).filter(Boolean);
 
@@ -89,6 +94,13 @@ export function loadConfig(env = process.env) {
       requireApiKey: bool('REQUIRE_API_KEY', true),
       rateLimitPerMin: int('RATE_LIMIT_PER_MIN', 120, { min: 1, max: 100000 }),
       corsOrigins,
+    },
+    console: {
+      enabled: consoleSecret !== undefined,
+      secret: consoleSecret ?? null,
+      sessionIdleMin: int('SESSION_IDLE_MIN', 60, { min: 5, max: 1440 }),
+      sessionMaxHours: int('SESSION_MAX_HOURS', 12, { min: 1, max: 168 }),
+      cookieSecure: bool('COOKIE_SECURE', str('NODE_ENV', 'development') === 'production'),
     },
     scraper: {
       baseUrl: url('SOURCE_BASE_URL', 'https://exphuay.com'),

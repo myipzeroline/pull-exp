@@ -13,7 +13,9 @@
     "migrate": "node src/db/migrate.js",
     "backfill": "node src/cli/backfill.js",
     "key": "node src/cli/keys.js",
+    "admin": "node src/cli/admin.js",
     "smoke": "node src/cli/smoke.js",
+    "shots": "node scripts/console-shots.mjs",
     "test": "node --test \"test/unit/**/*.test.js\"",
     "test:integration": "node --env-file-if-exists=.env --test --test-concurrency=1 \"test/integration/**/*.test.js\""
   },
@@ -28,6 +30,10 @@
     "acorn": "^8.19.2",
     "fastify": "^5.12.10",
     "mysql2": "^3.27.0",
-    "pino": "^10.4.0"
+    "pino": "^10.4.0",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^26.3.0"
   }
 }
