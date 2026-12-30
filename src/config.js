@@ -85,7 +85,7 @@ export function loadConfig(env = process.env) {
     publicUrl,
     env: str('NODE_ENV', 'development'),
     host: str('HOST', '0.0.0.0'),
-    port: int('PORT', 3000, { min: 1, max: 65535 }),
+    port: int('PORT', 5111, { min: 1, max: 65535 }),
     role: oneOf('ROLE', ROLES, 'all'),
     trustProxy: bool('TRUST_PROXY', false),
     logLevel: oneOf('LOG_LEVEL', LOG_LEVELS, 'info'),

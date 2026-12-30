@@ -6,7 +6,7 @@ const DB_ENV = { DB_HOST: 'db.local', DB_NAME: 'lottery', DB_USER: 'u', DB_PASSW
 
 test('applies documented defaults when only DB vars are set', () => {
   const c = loadConfig({ ...DB_ENV });
-  assert.equal(c.port, 3000);
+  assert.equal(c.port, 5111);
   assert.equal(c.host, '0.0.0.0');
   assert.equal(c.role, 'all');
   assert.equal(c.trustProxy, false);

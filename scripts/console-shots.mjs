@@ -1,6 +1,6 @@
 // Screenshots of every console page at desktop and phone size, for design review.
 // Needs a running server and a console account:
-//   SHOT_EMAIL=… SHOT_PASSWORD=… [SHOT_NEW_PASSWORD=…] [BASE=http://localhost:3000] npm run shots
+//   SHOT_EMAIL=… SHOT_PASSWORD=… [SHOT_NEW_PASSWORD=…] [BASE=http://localhost:5111] npm run shots
 // Use a throwaway account: when 2FA is required the script turns it on (and keeps its recovery codes).
 // Writes PNGs to .impeccable/review/ and exits 1 if the page logged errors (CSP violations included).
 // The "demo" captures fill corrections, conflicts and a paused scraper with made-up data inside the browser
@@ -10,7 +10,7 @@ import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import puppeteer from 'puppeteer-core';
 import { totpAt } from '../src/lib/security.js';
 
-const BASE = process.env.BASE ?? 'http://localhost:3000';
+const BASE = process.env.BASE ?? 'http://localhost:5111';
 const OUT = '.impeccable/review';
 const CHROME = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 // a forced first-login password change uses SHOT_NEW_PASSWORD, or a random one printed at the end
