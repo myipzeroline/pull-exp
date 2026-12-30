@@ -506,7 +506,9 @@ function revisionList(revisions) {
     h('span', { class: 't-sub', text: [originText(r), r.reason ? `เหตุผล: ${r.reason}` : null].filter(Boolean).join(' · ') }))));
 }
 
-const apiExample = (path, key = 'lt_ใส่ API key') => `curl -H "x-api-key: ${key}" \\\n  ${location.origin}${path}`;
+/** The address websites call: PUBLIC_URL when the server has one, else the address the console was opened at. */
+const apiBase = () => S.me?.publicUrl ?? location.origin;
+const apiExample = (path, key = 'lt_ใส่ API key') => `curl -H "x-api-key: ${key}" \\\n  ${apiBase()}${path}`;
 
 // ---------- overview ----------
 
@@ -697,7 +699,7 @@ async function lotteryPage(ctx) {
     section({ title: 'เรียกผลหวยนี้ผ่าน API' },
       h('pre', { class: 'code', text: apiExample(apiPath) }),
       h('div', { class: 'row' },
-        h('button', { class: 'btn sm', type: 'button', on: { click: () => copy(`${location.origin}${apiPath}`) } }, icon('copy'), 'คัดลอก URL'),
+        h('button', { class: 'btn sm', type: 'button', on: { click: () => copy(`${apiBase()}${apiPath}`) } }, icon('copy'), 'คัดลอก URL'),
         h('a', { class: 'btn sm quiet', href: '/docs', target: '_blank', rel: 'noopener' }, 'เอกสาร API ', icon('external'))))));
 
   const cols = 7;
@@ -990,7 +992,6 @@ function scraperPage(ctx) {
     const hist = jobs['sync-history'];
     const ageSec = poll?.lastSuccessAt ? (Date.now() - new Date(poll.lastSuccessAt)) / 1000 : null;
     const when = (iso) => (iso ? `${dateTimeTh(iso)} (${ago(iso)})` : 'ยังไม่เคย');
-    const gap = data.source.minDelayMs / 1000;
     return [
       section({ title: 'สถานะ' }, healthLine(poll?.lastSuccessAt ?? null, ageSec !== null && ageSec <= data.source.staleAfterSec ? 'ok' : 'degraded'),
         h('p', { class: 'note', text: 'ระบบอ่านผลจากหน้าเว็บสาธารณะของเว็บต้นทาง ถ้าเว็บต้นทางเปลี่ยนหน้าตา ระบบจะหยุดเขียนข้อมูลและแจ้งข้อผิดพลาดที่นี่' })),
@@ -1004,10 +1005,6 @@ function scraperPage(ctx) {
         ['สำเร็จล่าสุด', when(hist?.lastSuccessAt)],
         ['ผลรอบล่าสุด', HISTORY_STATS(hist?.lastStats)],
       ]), openError(hist)),
-      section({ title: 'แหล่งข้อมูล' }, kvList([
-        ['เว็บต้นทาง', h('a', { href: safeHref(data.source.baseUrl), target: '_blank', rel: 'noopener noreferrer' }, data.source.baseUrl, ' ', icon('external'))],
-        ['ระยะห่างระหว่างคำขอ', `สุ่ม ${gap.toLocaleString('th-TH')}–${(gap * 2).toLocaleString('th-TH')} วินาที ทีละ 1 คำขอ`],
-      ]), h('p', { class: 'note', text: 'บอกชื่อบอทตรงๆ ไม่ปลอมเป็นเบราว์เซอร์ และไม่พยายามผ่านระบบกันบอท ถ้าต้นทางขอให้หยุด ระบบจะหยุดเอง' })),
     ];
   };
   renderShell(ctx, pageFrame({ title: 'ตัวดึงข้อมูล', sub: 'สถานะการดึงผลจากเว็บต้นทาง' }, slot));
@@ -1018,7 +1015,7 @@ function scraperPage(ctx) {
 // ---------- users ----------
 
 const signInItems = (email, password) => [
-  { label: 'หน้าเข้าสู่ระบบ', value: `${location.origin}/admin` },
+  { label: 'หน้าเข้าสู่ระบบ', value: `${apiBase()}/admin` },
   { label: 'อีเมล', value: email },
   { label: 'รหัสผ่านชั่วคราว', value: password },
 ];

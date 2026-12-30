@@ -104,9 +104,10 @@ export async function buildApp({ config, repos, logger = true, now = () => new D
         title: 'lt-api — Lottery Results API',
         version,
         description:
-          'ผลหวยทุกประเภท (รัฐบาล, หุ้น, ลาว, ฮานอย และอื่นๆ) จากหน้าเว็บสาธารณะของ exphuay.com เก็บลงฐานข้อมูลและอัปเดตทุกนาที\n\n' +
+          'ผลหวยทุกประเภท (รัฐบาล, หุ้น, ลาว, ฮานอย และอื่นๆ) ผลใหม่เข้าระบบภายใน 1–2 นาทีหลังหวยแต่ละตัวออกผล\n\n' +
           'Send your key in the `x-api-key` header (or `?api_key=`). Every response is `{ ok, data, meta? }` or `{ ok: false, error: { code, message } }`.',
       },
+      ...(config.publicUrl ? { servers: [{ url: config.publicUrl }] } : {}),
       tags: [
         { name: 'results', description: 'Lottery results' },
         { name: 'lotteries', description: 'Lottery catalogue' },

@@ -269,6 +269,19 @@ describe('console API: scraper status', { skip: skipIfNoDb }, () => {
       assert.equal(data.source.idlePollIntervalSec, 300);
       assert.equal(data.source.historyIntervalHours, 1);
       assert.equal(data.source.staleAfterSec, 750);
+      assert.equal(data.source.baseUrl, undefined);
+      assert.doesNotMatch(JSON.stringify(data), /exphuay/i, 'the console never names the data source');
+      await app.close();
+    });
+  });
+
+  test('/me tells the console the public address for API examples', async () => {
+    await withRollback(pool, async (conn) => {
+      const { app, auth } = await consoleApp(conn, { PUBLIC_URL: 'https://lotto.example.com' });
+      await readyUser(auth);
+      const c = client(app);
+      await c.login('zz-admin@example.com', PASSWORD);
+      assert.equal((await c.req('GET', '/me')).json().data.publicUrl, 'https://lotto.example.com');
       await app.close();
     });
   });

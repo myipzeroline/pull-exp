@@ -67,6 +67,9 @@ export function loadConfig(env = process.env) {
     }
   };
 
+  // the address websites and the team use (e.g. behind a reverse proxy); unset = this machine
+  const publicUrl = str('PUBLIC_URL') === undefined ? null : url('PUBLIC_URL');
+
   const consoleSecret = raw('CONSOLE_SECRET')?.trim();
   if (consoleSecret !== undefined && Buffer.from(consoleSecret, 'base64').length !== 32) {
     problems.push('CONSOLE_SECRET must be 32 random bytes in base64 (generate: node -e "console.log(crypto.randomBytes(32).toString(\'base64\'))")');
@@ -79,6 +82,7 @@ export function loadConfig(env = process.env) {
   const idlePollIntervalMs = int('POLL_IDLE_MINUTES', 5, { min: 2, max: 60 }) * 60000;
 
   const config = {
+    publicUrl,
     env: str('NODE_ENV', 'development'),
     host: str('HOST', '0.0.0.0'),
     port: int('PORT', 3000, { min: 1, max: 65535 }),
@@ -135,3 +139,6 @@ function deepFreeze(obj) {
   }
   return Object.freeze(obj);
 }
+
+/** Where people reach this server: PUBLIC_URL, else this machine. */
+export const publicBase = (config) => config.publicUrl ?? `http://localhost:${config.port}`;

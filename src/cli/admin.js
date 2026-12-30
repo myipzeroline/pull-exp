@@ -4,7 +4,7 @@
 //   npm run admin -- reset-2fa --email you@example.com   (lost phone and recovery codes)
 //   npm run admin -- list
 import { parseArgs } from 'node:util';
-import { loadConfig, loadDotEnv } from '../config.js';
+import { loadConfig, loadDotEnv, publicBase } from '../config.js';
 import { createPool } from '../db/pool.js';
 import { runMigrations } from '../db/migrate.js';
 import { createRepos } from '../db/index.js';
@@ -47,7 +47,7 @@ await runCli(async () => {
     const auth = createAuth({
       db: pool, vault: config.console.secret ? createVault(config.console.secret) : null, audit: repos.audit, settings: config.console,
     });
-    const url = `http://localhost:${config.port}/admin`;
+    const url = `${publicBase(config)}/admin`;
 
     if (command === 'create') {
       const { user, password } = await auth.createUser({ email: values.email, name: values.name, role: values.role ?? 'admin' }, null, 'cli');

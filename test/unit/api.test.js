@@ -375,6 +375,15 @@ describe('failures and health', () => {
     assert.equal(res.json().data.jobs['poll-latest'].lastErrorAt, NOW.toISOString());
   });
 
+  test('the public docs never name the data source; with PUBLIC_URL they point at the real address', async () => {
+    const { app } = await makeApp();
+    const doc = (await get(app, '/openapi.json')).body;
+    assert.doesNotMatch(doc, /exphuay/i);
+    assert.equal(JSON.parse(doc).servers, undefined, 'no server list without PUBLIC_URL');
+    const { app: real } = await makeApp({ env: { PUBLIC_URL: 'https://lotto.example.com' } });
+    assert.deepEqual((await get(real, '/openapi.json')).json().servers, [{ url: 'https://lotto.example.com' }]);
+  });
+
   test('public health never reveals internal error messages', async () => {
     const failing = [{ job: 'poll-latest', lastSuccessAt: null, lastErrorAt: NOW, lastError: 'connect ECONNREFUSED 10.0.0.5:3306', lastStats: null }];
     const { app } = await makeApp({ repos: fakeRepos({ jobs: failing }) });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadConfig, ConfigError } from '../../src/config.js';
+import { loadConfig, ConfigError, publicBase } from '../../src/config.js';
 
 const DB_ENV = { DB_HOST: 'db.local', DB_NAME: 'lottery', DB_USER: 'u', DB_PASSWORD: 'p' };
 
@@ -72,4 +72,12 @@ test('a CONSOLE_SECRET that is not 32 bytes of base64 is rejected', () => {
 
 test('rejects non-numeric numbers instead of silently using NaN', () => {
   assert.throws(() => loadConfig({ ...DB_ENV, PORT: 'abc' }), /PORT/);
+});
+
+test('PUBLIC_URL: the address websites and the team use (origin only, optional)', () => {
+  assert.equal(loadConfig({ ...DB_ENV }).publicUrl, null);
+  assert.equal(loadConfig({ ...DB_ENV, PUBLIC_URL: 'https://lotto.example.com/' }).publicUrl, 'https://lotto.example.com');
+  assert.throws(() => loadConfig({ ...DB_ENV, PUBLIC_URL: 'lotto.example.com' }), /PUBLIC_URL/);
+  assert.equal(publicBase(loadConfig({ ...DB_ENV, PORT: '3001' })), 'http://localhost:3001');
+  assert.equal(publicBase(loadConfig({ ...DB_ENV, PUBLIC_URL: 'https://lotto.example.com' })), 'https://lotto.example.com');
 });

@@ -169,6 +169,8 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
       user: auth.publicUser(req.user),
       csrf: req.session.csrf,
       recoveryCodesLeft: req.user.totp_enabled ? await auth.recoveryCodesLeft(req.user) : 0,
+      // the address to put in API examples (PUBLIC_URL), null = the address the console was opened at
+      publicUrl: config.publicUrl,
     },
   }));
 
@@ -344,12 +346,11 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
         scraper: lease
           ? { holder: lease.holder, active: new Date(lease.expiresAt) > now(), expiresAt: lease.expiresAt, updatedAt: lease.updatedAt, ...lease.state }
           : null,
+        // timing only: the console never names the data source
         source: {
-          baseUrl: config.scraper.baseUrl,
           pollIntervalSec: config.scraper.pollIntervalMs / 1000,
           idlePollIntervalSec: config.scraper.idlePollIntervalMs / 1000,
           historyIntervalHours: config.scraper.historyIntervalMs / 3_600_000,
-          minDelayMs: config.scraper.minDelayMs,
           staleAfterSec: config.scraper.staleAfterSec,
         },
       },
