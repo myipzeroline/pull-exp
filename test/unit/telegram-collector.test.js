@@ -62,6 +62,9 @@ function fakes({ fillIn = true, stored = {}, now = undefined, channels = ['chan'
       },
       unstored: async ({ channel, since, statuses }) => [...posts.values()]
         .filter((p) => (p.channel ?? 'chan') === channel && statuses.includes(p.status) && p.postedAt >= since).map((p) => p.messageId).sort((a, b) => a - b),
+      shortReadings: async ({ channel, since }) => [...posts.values()]
+        .filter((p) => (p.channel ?? 'chan') === channel && ['confirmed', 'inserted'].includes(p.status) && p.topNumber?.length === 3 && p.postedAt >= since)
+        .map((p) => ({ id: p.messageId, slug: p.lotterySlug })),
     },
   };
   const timers = { setInterval: () => { calls.intervals += 1; return 1; }, clearInterval: () => {} };
@@ -290,6 +293,22 @@ describe('telegram collector', () => {
     assert.deepEqual(f.calls.history.map((h) => h.channel).concat(f.calls.since.length), [1], 'only channel 1 is read (once, the last 24 h)');
     assert.deepEqual(f.collector.state().sources.map((x) => [x.index, x.problem ?? null]), [[1, null], [2, 'INVITE_REQUEST_SENT']]);
     assert.equal(f.collector.state().connected, true);
+    await f.collector.stop();
+  });
+
+  test('every post keeps what OCR read (to see later why a reading came out short)', async () => {
+    const f = fakes();
+    await f.collector.handle(post(60, CARD('ฮังเสิง VIP เชซ้า', '484', '80')));
+    assert.match(f.posts.get(60).ocrText, /3ตัวบน 484/);
+  });
+
+  test('after a restart, a 3-digit reading of a lottery that keeps 5–6 digits is read again (a better reader may get the full number)', async () => {
+    const f = fakes({ topLen: 5, now: () => bkk('2026-12-31T12:00:00'), stored: { 'hs-vip-m|2026-12-31': { topNumber: '484', bottomNumber: '80', origin: 'telegram' } } });
+    f.posts.set(70, { messageId: 70, channel: 'chan', postedAt: bkk('2026-12-31T10:36:00'), status: 'confirmed', lotterySlug: 'hs-vip-m', topNumber: '484' });
+    f.adapter.byIds = async (_channel, ids) => { f.calls.byIds = ids; return [post(70, FULL('ฮังเสิง VIP เชซ้า', '6 54 8 4', '484', '80'))]; };
+    await f.collector.start();
+    assert.deepEqual(f.calls.byIds, [70]);
+    assert.equal(f.posts.get(70).status, 'upgraded');
     await f.collector.stop();
   });
 });

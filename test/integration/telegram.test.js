@@ -74,6 +74,18 @@ describe('telegram storage', { skip: skipIfNoDb }, () => {
     });
   });
 
+  test('shortReadings: posts read as 3 digits (stored or confirmed) since a time, with their lottery', async () => {
+    await withRollback(pool, async (conn) => {
+      const { telegramPosts } = createRepos(conn);
+      const t = (min) => new Date(Date.UTC(2026, 11, 31, 3, min));
+      await telegramPosts.record({ channel: CH, messageId: 21, postedAt: t(10), status: 'confirmed', lotterySlug: 'zz-a', topNumber: '558', bottomNumber: '23' });
+      await telegramPosts.record({ channel: CH, messageId: 22, postedAt: t(11), status: 'inserted', lotterySlug: 'zz-b', topNumber: '65294', bottomNumber: '80' });
+      await telegramPosts.record({ channel: CH, messageId: 23, postedAt: t(1), status: 'confirmed', lotterySlug: 'zz-c', topNumber: '111', bottomNumber: '22' });
+      await telegramPosts.record({ channel: CH, messageId: 24, postedAt: t(12), status: 'mismatch', lotterySlug: 'zz-d', topNumber: '222', bottomNumber: '33' });
+      assert.deepEqual(await telegramPosts.shortReadings({ channel: CH, since: t(5) }), [{ id: 21, slug: 'zz-a' }]);
+    });
+  });
+
   test('unstored: posts since a time that were only read or skipped, oldest first', async () => {
     await withRollback(pool, async (conn) => {
       const { telegramPosts } = createRepos(conn);

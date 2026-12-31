@@ -47,6 +47,17 @@ export function createTelegramPostsRepo(db) {
       return rows.map((r) => Number(r.id));
     },
 
+    /** Posts since `since` stored or confirmed with a 3-digit reading: [{ id, slug }] (the caller knows which keep more). */
+    async shortReadings({ channel, since, limit = 200 }) {
+      const [rows] = await db.query(
+        `SELECT message_id AS id, lottery_slug AS slug FROM telegram_posts
+         WHERE channel = ? AND posted_at >= ? AND status IN ('confirmed', 'inserted') AND CHAR_LENGTH(top_number) = 3
+         ORDER BY message_id LIMIT ?`,
+        [channel, since, limit],
+      );
+      return rows.map((r) => ({ id: Number(r.id), slug: r.slug }));
+    },
+
     async lastMessageId(channel) {
       const [[r]] = await db.query('SELECT MAX(message_id) AS id FROM telegram_posts WHERE channel = ?', [channel]);
       return r.id === null ? null : Number(r.id);

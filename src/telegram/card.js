@@ -4,23 +4,30 @@ import { isValidDateString } from '../lib/time.js';
 const THAI_DIGITS = '๐๑๒๓๔๕๖๗๘๙';
 const arabic = (s) => s.replace(/[๐-๙]/g, (d) => String(THAI_DIGITS.indexOf(d)));
 
-// label → field, tolerant of OCR slips in the vowels and tone marks (ตัว may read as ต้ว, ล่าง as ลาง or ถ่าง)
+// label → field, tolerant of OCR slips in the vowels and tone marks (ตัว may read as ต้ว or ด้ว, ล่าง as ลาง or ถ่าง)
+const T = '[ตด].{0,2}ว'; // ตัว
 const LABELS = [
   ['full', /เลข\s*บน/],
   ['full', /ราง\s*ว.{0,2}\s*พ.{0,2}เศษ/], // รางวัลพิเศษ (read as รางวัลพเศษ, รางวัดพิเศษ)
-  ['top3', /3\s*ต.{0,2}ว\s*บน/],
-  ['top2', /2\s*ต.{0,2}ว\s*บน/],
-  ['bottom2', /2\s*ต.{0,2}ว\s*[ลถ].{0,2}า.?ง/],
+  ['full', new RegExp(`ท.{0,2}าย\\s*4\\s*${T}`)], // เลขท้าย 4 ตัว
+  ['top3', new RegExp(`3\\s*${T}\\s*บน`)],
+  ['top3', new RegExp(`ท.{0,2}าย\\s*3\\s*${T}`)], // เลขท้าย 3 ตัว
+  ['top3', new RegExp(`3\\s*${T}(?!\\s*[ลถ])`)], // "lave 3 ตัว": เลขท้าย 3 ตัว with the first word misread
+  ['top2', new RegExp(`2\\s*${T}\\s*บน`)],
+  ['bottom2', new RegExp(`2\\s*${T}\\s*[ลถ].{0,2}า.?ง`)],
   ['first', /รางวัล\s*ที.{0,2}\s*1/],
-  ['last2', /ท.{0,2}าย\s*2\s*ต/],
+  ['last2', new RegExp(`ท.{0,2}าย\\s*2\\s*${T}`)],
 ].map(([field, re]) => [field, new RegExp(re.source, 'g')]);
+// "2 ตัวล่าง" on a pale card is often read as "2 Maw", "2 drawn", "2 aw": a 2 and a few Latin letters alone on a line
+const GARBLED_BOTTOM = /^[^\dA-Za-z\u0E00-\u0E7F]*2\s*[A-Za-z]{2,8}[^\dA-Za-z\u0E00-\u0E7F]*$/;
 const JOINED = new Set(['full', 'first']); // a prize shown one digit per box: OCR may space the digits out
 const CREDIT = /ผลรางวัลโดย|\.com\b/;
 const THAI = /[\u0E01-\u0E2E]/;
 const LETTER = /[\u0E00-\u0E7FA-Za-z]/;
-// OCR now and then reads a 0 as the letter o ("o8"): inside a run of digits it is a 0 (letters alone stay letters)
-const zeros = (line) => line.replace(/(?<![A-Za-z\u0E00-\u0E7F])[0-9oO]{2,6}(?![A-Za-z\u0E00-\u0E7F])/g, (t) => (/\d/.test(t) ? t.replace(/[oO]/g, '0') : t));
 const runs = (s) => s.match(/\d+/g) ?? [];
+// a number token: digits only (a letter inside, e.g. "o8", makes it unreadable: that "o" was a 9 on one real card)
+const NUMBER_TOKEN = /^[^\dA-Za-z\u0E00-\u0E7F]*(\d+)[^\dA-Za-z\u0E00-\u0E7F]*$/;
+const EXPECTED = { top3: 3, top2: 2, bottom2: 2, last2: 2 }; // digits each box holds
 
 /** Drop decorations OCR reads before the name (e.g. "Hu", "y |") up to the first Thai letter. */
 export const cleanTitle = (line) => line.replace(/^(?:[A-Za-z]{1,3}\b|[|\-–—:;.,'"`’”“•◇]+|\s)+(?=[\u0E00-\u0E7F])/, '').trim();
@@ -31,8 +38,10 @@ function labelsIn(line) {
   for (const [field, re] of LABELS) {
     for (const m of line.matchAll(re)) found.push({ field, start: m.index, end: m.index + m[0].length });
   }
+  if (!found.length && GARBLED_BOTTOM.test(line)) return [{ field: 'bottom2', after: '' }];
   found.sort((a, b) => a.start - b.start);
-  const kept = found.filter((f, i) => i === 0 || f.start >= found[i - 1].end);
+  const kept = [];
+  for (const f of found) if (!kept.length || f.start >= kept[kept.length - 1].end) kept.push(f);
   return kept.map((f, i) => ({ field: f.field, after: line.slice(f.end, kept[i + 1]?.start ?? line.length) }));
 }
 
@@ -40,7 +49,7 @@ function labelsIn(line) {
  * @returns {{ title: string|null, fields: { full?, top3?, top2?, bottom2?, first?, last2? }, date: string|null, pending: boolean }}
  */
 export function parseCard(text) {
-  const lines = arabic(String(text ?? '')).split('\n').map((l) => zeros(l.trim())).filter(Boolean);
+  const lines = arabic(String(text ?? '')).split('\n').map((l) => l.trim()).filter(Boolean);
   const fields = {};
   const set = (field, value) => { if (value && fields[field] === undefined) fields[field] = value; };
   let title = null;
@@ -50,9 +59,16 @@ export function parseCard(text) {
   const flush = () => {
     if (waiting.length && values.length) {
       let got;
-      if (waiting.length === 1 && JOINED.has(waiting[0])) got = [values[0].join('')];
+      // one label: its digits however OCR spaced the boxes ("4 6 3"), or split them over lines in pieces ("1 / 4 / 9 6");
+      // whole numbers on several lines ("739 / 68") are not one number: unclear
+      if (waiting.length === 1) got = values.length === 1 || values.flat().every((r) => r.length <= 2) ? [values.flat().join('')] : [];
       else if (values.length === 1 && values[0].length === waiting.length) got = values[0]; // "294   80"
-      else got = values.map((r) => (r.length === 1 ? r[0] : null));
+      else got = values.map((r) => r.join('')); // one line per label (its boxes possibly spaced)
+      // a label row read out of order ("2 ตัวล่าง" before "3 ตัวบน"): 3 digits go to 3 ตัวบน, 2 digits to 2 ตัวล่าง
+      if (waiting.length === 2 && got.length === 2) {
+        const fits = (order) => order.every((v, i) => !EXPECTED[waiting[i]] || v.length === EXPECTED[waiting[i]]);
+        if (!fits(got) && fits([got[1], got[0]])) got = [got[1], got[0]];
+      }
       // as many values as labels: in order; fewer: they belong to the last labels (one before them has none); more: unclear
       if (got.length <= waiting.length) got.forEach((v, i) => set(waiting[waiting.length - got.length + i], v));
     }
@@ -72,10 +88,15 @@ export function parseCard(text) {
     }
     if (values.length) flush();
     for (const { field, after } of labels) {
-      const head = JOINED.has(field) ? /^[^\u0E00-\u0E7FA-Za-z]*/.exec(after)[0] : after;
-      const digits = JOINED.has(field) ? runs(head).join('') : runs(after)[0];
+      if (!/\d/.test(after)) {
+        waiting.push(field); // its number comes on a later line
+        continue;
+      }
+      // the number on the same line; one with a letter inside is unreadable (and no later line is taken for it)
+      const digits = JOINED.has(field)
+        ? runs(/^[^\u0E00-\u0E7FA-Za-z]*/.exec(after)[0]).join('')
+        : NUMBER_TOKEN.exec(after.trim().split(/\s+/).find((t) => /\d/.test(t)) ?? '')?.[1];
       if (digits) set(field, digits);
-      else waiting.push(field);
     }
   }
   flush();

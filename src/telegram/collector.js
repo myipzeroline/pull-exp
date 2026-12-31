@@ -68,7 +68,7 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
       r.draw.drawDate = caption.date; // the channel's own label, e.g. for a draw after midnight
     }
     const stored = await repos.draws.get(r.draw.slug, r.draw.drawDate);
-    return { outcome: compare(r.draw, stored), title, slug: m.slug, name: m.name, draw: r.draw, stored };
+    return { outcome: compare(r.draw, stored), title, slug: m.slug, name: m.name, draw: r.draw, stored, ocrText };
   }
 
   function replyText(status, read) {
@@ -113,7 +113,7 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
     await repos.telegramPosts.record({
       ...base, status, reason: read.reason ?? null, title: read.title ?? null, lotterySlug: read.slug ?? null,
       drawDate: read.draw?.drawDate ?? null, topNumber: read.draw?.topNumber ?? null, bottomNumber: read.draw?.bottomNumber ?? null,
-      ocrText: status === 'skipped' ? read.ocrText ?? null : null,
+      ocrText: read.ocrText ?? null, // kept for every post: to see later why a reading came out short or skipped
       storedTop: status === 'mismatch' ? read.stored.topNumber : null, storedBottom: status === 'mismatch' ? read.stored.bottomNumber : null,
     });
     if (forwardedId) await adapter.reply(forwardedId, replyText(status, read)).catch((err) => log.warn({ err: err.message }, 'could not reply in the group'));
@@ -173,7 +173,16 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
   /** Read again, once, what an earlier run could not store (only read while it could not write, or skipped by older rules). */
   async function retryUnstored(channel) {
     const statuses = writes(channel) ? ['read', 'skipped'] : ['skipped'];
-    const ids = await repos.telegramPosts.unstored({ channel, since: new Date(now().getTime() - RETRY_WINDOW_MS), statuses });
+    const since = new Date(now().getTime() - RETRY_WINDOW_MS);
+    const ids = await repos.telegramPosts.unstored({ channel, since, statuses });
+    // read as 3 digits for a lottery that keeps 5–6: a better reader may now get the full number from the same card
+    if (writes(channel) && repos.telegramPosts.shortReadings) {
+      const { shapes } = await ctx();
+      for (const r of await repos.telegramPosts.shortReadings({ channel, since })) {
+        if ((shapes.get(r.slug)?.topLen ?? 3) > 3 && !ids.includes(r.id)) ids.push(r.id);
+      }
+      ids.sort((a, b) => a - b);
+    }
     if (!ids.length) return;
     log.info({ posts: ids.length, source: sourceOf(channel).index }, 'reading again the recent posts that were not stored');
     await handleAll(await adapter.byIds(channel, ids), { retry: true });
