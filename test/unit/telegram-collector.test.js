@@ -12,7 +12,7 @@ const CARD = (title, top, bottom) => `${title}\n3ตัวบน ${top}\n2ตั
 const post = (id, text, at = '2026-12-31T10:36:00', hasPhoto = true) => ({ id, date: bkk(at), hasPhoto, text });
 
 function fakes({ fillIn = true, stored = {}, now = undefined } = {}) {
-  const calls = { forwarded: [], replies: [], fillIn: [], history: [], latest: [], audit: [] };
+  const calls = { forwarded: [], replies: [], fillIn: [], history: [], latest: [], audit: [], intervals: 0 };
   const posts = new Map();
   const draws = new Map(Object.entries(stored));
   const adapter = {
@@ -49,7 +49,7 @@ function fakes({ fillIn = true, stored = {}, now = undefined } = {}) {
         .filter((p) => statuses.includes(p.status) && p.postedAt >= since).map((p) => p.messageId).sort((a, b) => a - b),
     },
   };
-  const timers = { setInterval: () => 1, clearInterval: () => {} };
+  const timers = { setInterval: () => { calls.intervals += 1; return 1; }, clearInterval: () => {} };
   const collector = createTelegramCollector({ adapter, reader, repos, log: silentLog, config: { channel: 'chan', fillIn, pollIntervalSec: 120 }, timers, now });
   return { collector, adapter, calls, posts, draws };
 }
@@ -181,6 +181,19 @@ describe('telegram collector', () => {
     assert.equal(f.collector.state().connected, true);
     await f.adapter.handler(post(8, CARD('ฮังเสิง VIP เชซ้า', '484', '80')));
     assert.equal(f.posts.get(8).status, 'inserted');
+  });
+
+  test('stopping while the backlog is read ends it after the current post; nothing is scheduled afterwards', async () => {
+    const f = fakes();
+    f.adapter.recent = [post(1, CARD('ฮังเสิง VIP เชซ้า', '484', '80')), post(2, CARD('หุ้นฮั่งเส็ง ST เช้า', '182', '19'), '2026-12-31T11:01:00'), post(3, 'x')];
+    const download = f.adapter.download.bind(f.adapter);
+    let stopped;
+    f.adapter.download = async (p) => { if (p.id === 1) stopped = f.collector.stop(); return download(p); };
+    await f.collector.start();
+    await stopped;
+    assert.deepEqual([...f.posts.keys()], [1], 'the rest waits for the next start');
+    assert.equal(f.calls.intervals, 0, 'no re-read after stop');
+    assert.equal(f.adapter.closed, true);
   });
 });
 

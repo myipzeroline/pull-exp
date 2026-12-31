@@ -24,23 +24,31 @@ export function createTelegramReader({ config, repos, log, timers = globalThis, 
   async function connect() {
     retry = null;
     if (!wanted || collector) return;
+    let c = null;
     try {
       const client = await d.connectTelegram(config);
       const group = d.readState(config.stateFile).group ?? null;
       if (!group) log.warn('no group yet (run npm run tg:setup): posts are read but not forwarded');
       ocr = d.createCardReader({ cachePath: 'data/tessdata' });
-      const c = d.createTelegramCollector({ adapter: d.createGramAdapter(client, { channel: config.channel, group }), reader: ocr, repos, log, config });
+      c = d.createTelegramCollector({ adapter: d.createGramAdapter(client, { channel: config.channel, group }), reader: ocr, repos, log, config });
+      if (!wanted) {
+        await c.stop().catch(() => {}); // stopped while connecting: close the client again
+        return;
+      }
+      collector = c; // its state counts from now: reading the backlog can take minutes
       await c.start();
-      collector = c;
+      if (!wanted) return; // stop() has closed it meanwhile
       lastError = null;
       log.info({ fillIn: config.fillIn }, 'telegram reader started');
-      if (!wanted) await stop();
     } catch (err) {
+      if (!wanted) return; // a requested stop closes the client, which ends a start in progress
       lastError = err.message;
       log.error({ err: err.message }, 'telegram reader could not start; retrying in 10 min');
+      if (collector === c) collector = null;
+      await c?.stop().catch(() => {}); // never leave its Telegram client connected before the retry
       await ocr?.close().catch(() => {});
       ocr = null;
-      if (wanted) retry = timers.setTimeout(connect, RETRY_MS);
+      retry = timers.setTimeout(connect, RETRY_MS);
     }
   }
 
@@ -48,10 +56,12 @@ export function createTelegramReader({ config, repos, log, timers = globalThis, 
     wanted = false;
     if (retry) timers.clearTimeout(retry);
     retry = null;
-    await starting;
     const c = collector;
     collector = null;
-    await c?.stop().catch((err) => log.warn({ err: err.message }, 'telegram reader did not stop cleanly'));
+    // at once, not after the start: a backlog read ends after its current post, then the client closes
+    const closing = c?.stop().catch((err) => log.warn({ err: err.message }, 'telegram reader did not stop cleanly'));
+    await starting;
+    await closing;
     await ocr?.close().catch(() => {});
     ocr = null;
   }

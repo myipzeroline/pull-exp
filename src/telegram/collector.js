@@ -25,6 +25,7 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
   let context = null;
   let interval = null;
   let queue = Promise.resolve();
+  let stopping = false;
 
   async function ctx() {
     if (context && now().getTime() - context.at < CONTEXT_TTL_MS) return context;
@@ -115,7 +116,10 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
   }
 
   const handleAll = async (posts, opts) => {
-    for (const p of [...posts].sort((a, b) => a.id - b.id)) await handle(p, opts);
+    for (const p of [...posts].sort((a, b) => a.id - b.id)) {
+      if (stopping) return; // the rest waits for the next start
+      await handle(p, opts);
+    }
   };
 
   /** Read again, once, what an earlier run could not store (only read while fill-in was off, or skipped by older rules). */
@@ -135,12 +139,13 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
       await adapter.resolve();
       state.connected = true;
       state.lastError = null;
-      adapter.onPost((p) => handle(p));
+      adapter.onPost((p) => (stopping ? undefined : handle(p)));
       const last = await repos.telegramPosts.lastMessageId(channel);
       await handleAll(last === null ? await adapter.latest(FIRST_START_POSTS) : await adapter.history({ minId: last, limit: CATCH_UP_LIMIT }));
-      if (last !== null) {
+      if (last !== null && !stopping) {
         await retryUnstored().catch((err) => log.warn({ err: err.message }, 'could not read the unstored posts again'));
       }
+      if (stopping) return;
       interval = timers.setInterval(() => {
         adapter.latest(RECHECK_POSTS).then(handleAll).catch((err) => {
           state.lastError = err.message;
@@ -149,6 +154,7 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
       }, config.pollIntervalSec * 1000);
     },
     async stop() {
+      stopping = true;
       if (interval) timers.clearInterval(interval);
       interval = null;
       await queue;
