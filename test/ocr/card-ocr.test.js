@@ -46,3 +46,31 @@ test('reads a card with the full number', { timeout: 120000 }, async () => {
   const { text } = await reader.read(await card({ title: 'ฮานอย SVIP', rows: [['เลขบน', '07214'], ['3ตัวบน', '214'], ['2ตัวล่าง', '07']] }));
   assert.deepEqual(parseCard(text).fields, { full: '07214', top3: '214', bottom2: '07' }, text);
 });
+
+/**
+ * A light card like another channel's, at the size they arrive (645 px wide): dark text on a pale gradient, the prize
+ * one digit per box, then two small boxes side by side (label above value).
+ */
+function lightCard({ title, prize, top3, bottom2 }) {
+  const digits = prize.split('').map((d, i) => `<rect x="${30 + i * 55}" y="185" width="47" height="65" rx="8" fill="#ffffff" stroke="#f0b8c0" stroke-width="2"/>
+    <text x="${53 + i * 55}" y="234" font-size="40" fill="#7a1028" text-anchor="middle" font-family="${FONT}">${d}</text>`).join('');
+  const small = [['3 ตัวบน', top3], ['2 ตัวล่าง', bottom2]].map(([label, value], i) => `<rect x="${30 + i * 88}" y="268" width="78" height="72" rx="8" fill="#ffffff" stroke="#f0b8c0" stroke-width="2"/>
+    <text x="${69 + i * 88}" y="290" font-size="14" fill="#a02040" text-anchor="middle" font-family="${FONT}">${label}</text>
+    <text x="${69 + i * 88}" y="325" font-size="26" fill="#5a1020" text-anchor="middle" font-family="${FONT}">${value}</text>`).join('');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="645" height="400">
+    <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fdf2f4"/><stop offset="1" stop-color="#fbe4e8"/></linearGradient></defs>
+    <rect width="100%" height="100%" fill="url(#g)"/><rect width="100%" height="66" fill="#d81b48"/>
+    <text x="70" y="42" font-size="20" fill="#ffffff" font-family="${FONT}">example.com</text>
+    <text x="30" y="115" font-size="28" fill="#5a1020" font-family="${FONT}">${title}</text>
+    <text x="30" y="137" font-size="15" fill="#b03050" font-family="${FONT}">งวดวันที่ 31 ธันวาคม 2569</text>
+    <text x="30" y="172" font-size="15" fill="#b03050" font-family="${FONT}">รางวัลพิเศษ</text>
+    ${digits}${small}<rect y="355" width="100%" height="45" fill="#f3dfe2"/>
+  </svg>`;
+  return sharp(Buffer.from(svg)).jpeg({ quality: 85 }).toBuffer();
+}
+
+test('reads a light card: the prize in boxes, then 3 ตัวบน / 2 ตัวล่าง side by side', { timeout: 120000 }, async () => {
+  const { text } = await reader.read(await lightCard({ title: 'หวยฮานอยปกติ', prize: '65294', top3: '294', bottom2: '80' }));
+  assert.deepEqual(parseCard(text).fields, { full: '65294', top3: '294', bottom2: '80' }, text);
+});
+

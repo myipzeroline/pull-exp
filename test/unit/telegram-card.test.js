@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCard } from '../../src/telegram/card.js';
+import { parseCaption, parseCard } from '../../src/telegram/card.js';
 
 // real Tesseract output (sparse text) of three result cards
 const ST = 'y |\n\nหุ้นฮังเสิง ST เช้า\n\n๐ 3ต้วบน 182\n\n๑ 2ตัวล่าง 19\n\nผลรางวัลโดย example.com\n๑211:00.';
@@ -47,3 +47,25 @@ test('a 0 that OCR read as the letter o inside a number still counts (o8 → 08)
   assert.equal(parseCard('ลาวพิเศษ\n3ตัวบน 514\n2ตัวล่าง oo').fields.bottom2, undefined, 'letters only: not a number');
   assert.equal(parseCard('ฮานอย VIP\n3ตัวบน 514\n2ตัวล่าง 65').title, 'ฮานอย VIP', 'names are left alone');
 });
+
+// real Tesseract output of a light card from another channel: the prize in boxes, then labels in a row, then values in a row
+const ROW = 'ผ example.com\nงวดที 64 จาก 90 ของวันน๊\nหวยฮานอยปกติ\nงวดวันที 31 ธันวาคม 2569\nรางวัลพิเศษ\n6 52 9 4\n3 ตัวบน\n2 ตัวล่าง\n294\n80\nตรวจผลย้อนหลังทุกหวยได้ที example.com';
+
+test('a card with the prize in boxes and the labels side by side: values are taken in order', () => {
+  assert.deepEqual(parseCard(ROW), { title: 'หวยฮานอยปกติ', fields: { full: '65294', top3: '294', bottom2: '80' }, date: null, pending: false });
+  const zero = 'หวยลาวซูเปอร์\nงวดวันท์ 31 ธนวาคม 2569\nรางวัดพิเศษ\nO77 29\n3 ตัวบน\n2 ตัวถ่าง\n729\n77';
+  assert.deepEqual(parseCard(zero).fields, { full: '07729', top3: '729', bottom2: '77' }, 'a boxed 0 read as O, ล read as ถ');
+  assert.deepEqual(parseCard('ทดสอบ\n3 ตัวบน  2 ตัวล่าง\n294   80').fields, { top3: '294', bottom2: '80' }, 'both rows on one line each');
+  const garbled = 'หวยสลาวมงคล\nรางวัลพเศษ\n6 8 8 739\n3 ตด้วบน\n2 aw\n739\n68';
+  assert.deepEqual(parseCard(garbled).fields, { full: '688739' }, 'a label it cannot read: nothing is guessed');
+  assert.deepEqual(parseCard('ทดสอบ\n2ตัวล่าง\n739\n68').fields, {}, 'more numbers than labels: unclear');
+});
+
+test('the caption under a post names the lottery and its draw date', () => {
+  const caption = '🎰 ผลหวยลาวมงคลออกแล้ว\nงวดวันที่ 31 ธันวาคม 2569\n📊 งวดที่ 63 จาก 90 ของวันนี้\n👉 ดูผลรางวัลทั้งหมด';
+  assert.deepEqual(parseCaption(caption), { name: 'ลาวมงคล', date: '2026-12-31' });
+  assert.deepEqual(parseCaption('ผลหวยฮานอยปกติออกแล้ว'), { name: 'ฮานอยปกติ', date: null });
+  assert.equal(parseCaption(''), null);
+  assert.equal(parseCaption('สวัสดีปีใหม่'), null);
+});
+

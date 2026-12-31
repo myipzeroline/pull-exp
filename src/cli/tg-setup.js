@@ -1,8 +1,8 @@
-// Join the results channel and create our private group once; print an invite link for the team.
+// Join the results channels and create our private group once; print an invite link for the team.
 //   npm run tg:setup
 import { Api } from 'telegram';
 import { loadConfig, loadDotEnv } from '../config.js';
-import { GROUP_TITLE, connectTelegram, groupPeer, readState, telegramProblem, writeState } from '../telegram/gram.js';
+import { GROUP_TITLE, connectTelegram, groupPeer, joinChannel, readState, telegramProblem, writeState } from '../telegram/gram.js';
 import { runCli, UsageError } from './run.js';
 
 const USAGE = 'Usage: npm run tg:setup   (after npm run tg:login)';
@@ -14,10 +14,7 @@ await runCli(async () => {
   if (problem) throw new UsageError(problem);
   const client = await connectTelegram(tg);
   try {
-    const source = await client.getEntity(tg.channel);
-    await client.invoke(new Api.channels.JoinChannel({ channel: source })).catch((err) => {
-      if (!/USER_ALREADY_PARTICIPANT/.test(err.message ?? '')) throw err;
-    });
+    for (const name of tg.channels.length ? tg.channels : [tg.channel]) await joinChannel(client, await client.getEntity(name));
     const state = readState(tg.stateFile);
     let { group } = state;
     if (!group) {
@@ -30,7 +27,7 @@ await runCli(async () => {
       console.log(`สร้างกลุ่ม "${group.title}" แล้ว`);
     }
     const invite = await client.invoke(new Api.messages.ExportChatInvite({ peer: groupPeer(group) }));
-    console.log(`เข้าช่องผลหวยแล้ว · กลุ่ม "${group.title}" พร้อมใช้`);
+    console.log(`เข้าช่องผลหวยแล้ว ${tg.channels.length || 1} ช่อง · กลุ่ม "${group.title}" พร้อมใช้`);
     console.log(`ลิงก์เชิญทีมเข้ากลุ่ม: ${invite.link}`);
     console.log('ขั้นต่อไป: npm run tg:check -- --days 3   (อ่านย้อนหลังเทียบกับผลที่มี ก่อนเปิด TG_FILL_IN)');
   } finally {

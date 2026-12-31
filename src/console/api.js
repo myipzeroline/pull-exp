@@ -139,7 +139,14 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
   const actor = (req) => ({ id: req.user.id, email: req.user.email });
 
   const tg = config.telegram;
-  const tgConfigured = Boolean(tg.apiId && tg.apiHash && tg.channel);
+  const tgNames = tg.channels?.length ? tg.channels : [tg.channel].filter(Boolean); // channel 1, channel 2, …
+  const tgConfigured = Boolean(tg.apiId && tg.apiHash && tgNames.length);
+  /** Never name a channel: replace every channel's name in what goes to the browser. */
+  const unnamed = (value) => {
+    let json = JSON.stringify(value);
+    for (const name of tgNames) json = json.replaceAll(name, 'channel');
+    return JSON.parse(json);
+  };
   // what each lottery should have drawn by now: learned from the last 4 weeks, re-learned hourly
   let schedule = null;
   const scheduleNow = async () => {
@@ -170,14 +177,25 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
   };
   /** The Telegram reader: what the worker reports, today's outcomes and the latest posts (never the channel name). */
   const telegramView = async (lease) => {
-    if (!tg.channel) return { configured: false, fillIn: fillInOf(lease), state: lease?.state?.telegram ?? null, today: null, recent: [] };
+    const state = lease?.state?.telegram ?? null;
+    if (!tgNames.length) return { configured: false, fillIn: fillInOf(lease), state, today: null, recent: [], sources: [] };
     const since = new Date(`${todayBangkok(now())}T00:00:00+07:00`);
-    const [today, recent] = await Promise.all([
-      repos.telegramPosts.summary({ channel: tg.channel, since }), repos.telegramPosts.recent({ channel: tg.channel, limit: 10 }),
-    ]);
-    const posts = recent.map(({ channel, ocrText, ...r }) => ({ ...r, read: r.status === 'skipped' ? numbersOn(ocrText) : null }));
-    const view = { configured: tgConfigured, fillIn: fillInOf(lease), state: lease?.state?.telegram ?? null, today, recent: posts };
-    return JSON.parse(JSON.stringify(view).replaceAll(tg.channel, 'channel'));
+    const perChannel = await Promise.all(tgNames.map(async (channel, i) => {
+      const [today, recent] = await Promise.all([repos.telegramPosts.summary({ channel, since }), repos.telegramPosts.recent({ channel, limit: 10 })]);
+      return { index: i + 1, compareOnly: (tg.compareOnly ?? []).includes(channel), today, recent: recent.map((r) => ({ ...r, source: i + 1 })) };
+    }));
+    // all channels together, for the day's line
+    const today = { total: 0, lastPostAt: null };
+    for (const { today: t } of perChannel) {
+      for (const [k, v] of Object.entries(t)) if (typeof v === 'number') today[k] = (today[k] ?? 0) + v;
+      if (t.lastPostAt && (!today.lastPostAt || new Date(t.lastPostAt) > new Date(today.lastPostAt))) today.lastPostAt = t.lastPostAt;
+    }
+    const recent = perChannel.flatMap((c) => c.recent)
+      .sort((a, b) => new Date(b.postedAt) - new Date(a.postedAt) || b.messageId - a.messageId).slice(0, 10)
+      .map(({ channel, ocrText, ...r }) => ({ ...r, read: r.status === 'skipped' ? numbersOn(ocrText) : null }));
+    const live = state?.sources ?? [];
+    const sources = perChannel.map(({ index, compareOnly, today: t }) => ({ index, compareOnly, today: t, live: live.find((x) => x.index === index) ?? null }));
+    return unnamed({ configured: tgConfigured, fillIn: fillInOf(lease), state, today, recent, sources });
   };
   /** Which worker reads Telegram (its heartbeat renews the lease), or null when none ever ran. */
   const workerView = (lease) => (lease
@@ -259,7 +277,8 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
       repos.lotteries.counts(), repos.draws.count(), repos.draws.byDate(date), repos.apiKeys.list(),
       repos.draws.revisions({ page: 1, limit: 10 }), repos.leases.get(WORKER_LEASE),
       repos.draws.latestResultAt({ since: todayBangkok(dayAgo) }),
-      tg.channel ? repos.telegramPosts.openMismatches({ channel: tg.channel, since: dayAgo }) : [],
+      Promise.all(tgNames.map((channel) => repos.telegramPosts.openMismatches({ channel, since: dayAgo })))
+        .then((lists) => lists.flat().sort((a, b) => new Date(b.postedAt) - new Date(a.postedAt))),
       overdueNow(),
     ]);
     const since = now().getTime() - RECENT_CORRECTION_DAYS * 86_400_000;
@@ -388,17 +407,21 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
   });
 
   // a skipped post (e.g. the name on the card was not readable): an admin picks its lottery and stores the result
-  route('POST', '/receiver/posts/:id/assign', {
+  route('POST', '/receiver/posts/:source/:id/assign', {
     ...authed(admin),
     schema: {
-      params: idParams,
+      params: {
+        type: 'object', required: ['source', 'id'],
+        properties: { source: { type: 'integer', minimum: 1, maximum: 20 }, id: { type: 'integer', minimum: 1 } },
+      },
       body: body({
         slug: { type: 'string', pattern: SLUG_PATTERN }, date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
         top: { type: 'string', pattern: '^\\d{1,16}$' }, bottom: { type: 'string', pattern: '^\\d{1,8}$' }, reason: reasonField,
       }, ['slug', 'date', 'top', 'bottom', 'reason']),
     },
   }, async (req) => {
-    const post = tg.channel ? await repos.telegramPosts.get(tg.channel, req.params.id) : null;
+    const channel = tgNames[req.params.source - 1];
+    const post = channel ? await repos.telegramPosts.get(channel, req.params.id) : null;
     if (!post) throw new ApiError(404, 'not_found', 'ไม่พบโพสต์นี้');
     if (!['skipped', 'pending', 'read'].includes(post.status)) throw new ApiError(409, 'post_stored', 'โพสต์นี้บันทึกผลไปแล้ว');
     const { slug, date, top, bottom } = req.body;
@@ -407,7 +430,7 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
     if (!(await repos.lotteries.get(slug))) throw new ApiError(404, 'not_found', 'ไม่พบหวยนี้');
     if (await repos.draws.get(slug, date)) throw new ApiError(409, 'draw_exists', 'งวดนี้มีผลแล้ว ถ้าผลผิด ให้กด "แก้ผล" ที่หน้าหวยนั้น');
     await repos.draws.override(slug, date, { top, bottom, reason, actor: actor(req), now: now() });
-    await repos.telegramPosts.assign({ channel: tg.channel, messageId: post.messageId, slug, drawDate: date, top, bottom, reason: `ทีมเลือกหวยให้ (${req.user.email})` });
+    await repos.telegramPosts.assign({ channel, messageId: post.messageId, slug, drawDate: date, top, bottom, reason: `ทีมเลือกหวยให้ (${req.user.email})` });
     await repos.audit.record({ actor: actor(req), action: 'draw.telegram_assign', target: `${slug} ${date}`, details: { to: { top, bottom }, reason }, ip: req.ip });
     return { ok: true, data: null };
   });

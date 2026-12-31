@@ -60,40 +60,83 @@ export async function connectTelegram(tg) {
 
 export const groupPeer = (group) => new Api.InputPeerChannel({ channelId: bigInt(group.id), accessHash: bigInt(group.accessHash) });
 
+/** Join a public channel or group (already a member is fine). */
+export async function joinChannel(client, entity) {
+  await client.invoke(new Api.channels.JoinChannel({ channel: entity })).catch((err) => {
+    if (!/USER_ALREADY_PARTICIPANT/.test(err.message ?? '')) throw err;
+  });
+}
+
 /**
  * @param {TelegramClient} client logged in
- * @param {{ channel: string, group: { id: string, accessHash: string } | null }} where
+ * @param {{ channels: string[], group: { id: string, accessHash: string } | null }} where the channels to read (in order)
  */
-export function createGramAdapter(client, { channel, group }) {
-  let source = null;
+export function createGramAdapter(client, { channels, channel = null, group }) {
+  const names = channels?.length ? channels : [channel];
+  const sources = new Map(); // name → { entity, admins: Set<string> | null }
+  const problems = {}; // name → why it could not be opened
   const target = group ? groupPeer(group) : null;
-  const toPost = (m) => ({ id: m.id, date: new Date(m.date * 1000), hasPhoto: Boolean(m.photo), raw: m });
-  const fromSource = (m) => source && String(m?.peerId?.channelId ?? '') === String(source.id);
+  const sourceName = (m) => {
+    const id = String(m?.peerId?.channelId ?? '');
+    for (const [name, s] of sources) if (String(s.entity.id) === id) return name;
+    return null;
+  };
+  const toPost = (m, name) => {
+    const admins = sources.get(name)?.admins;
+    const user = m.fromId?.className === 'PeerUser' ? String(m.fromId.userId) : null;
+    return {
+      id: m.id, date: new Date(m.date * 1000), hasPhoto: Boolean(m.photo), caption: m.message ?? '', channel: name,
+      // in a group anyone may post: only the group itself (anonymous admins) and its admins count
+      fromMember: Boolean(admins && user && !admins.has(user)),
+      raw: m,
+    };
+  };
+  const entity = (name) => sources.get(name).entity;
 
   return {
+    /** Find each channel, join it, and for a group learn who its admins are. One that fails is left out (see problems). */
     async resolve() {
-      source = await client.getEntity(channel);
+      for (const name of names) {
+        try {
+          const e = await client.getEntity(name);
+          await joinChannel(client, e);
+          let admins = null;
+          if (e.megagroup) {
+            const list = await client.getParticipants(e, { filter: new Api.ChannelParticipantsAdmins() });
+            admins = new Set(list.map((u) => String(u.id)));
+          }
+          sources.set(name, { entity: e, admins });
+          delete problems[name];
+        } catch (err) {
+          problems[name] = err.message;
+        }
+      }
+      if (!sources.size) throw new Error(problems[names[0]] ?? 'เปิดช่องไม่ได้');
     },
+    /** The channels that could be opened, in order. */
+    available: () => names.filter((n) => sources.has(n)),
+    problems,
     onPost(handler) {
       client.addEventHandler((event) => {
-        if (fromSource(event.message)) handler(toPost(event.message));
+        const name = sourceName(event.message);
+        if (name) handler(toPost(event.message, name));
       }, new NewMessage({}));
     },
-    async history({ minId = 0, limit = 500 }) {
-      return (await client.getMessages(source, { limit, minId })).map(toPost);
+    async history(name, { minId = 0, limit = 500 }) {
+      return (await client.getMessages(entity(name), { limit, minId })).map((m) => toPost(m, name));
     },
-    async latest(limit = 20) {
-      return (await client.getMessages(source, { limit })).map(toPost);
+    async latest(name, limit = 20) {
+      return (await client.getMessages(entity(name), { limit })).map((m) => toPost(m, name));
     },
     /** These posts (deleted ones are left out). */
-    async byIds(ids) {
-      return (await client.getMessages(source, { ids })).filter((m) => m?.id && m.className !== 'MessageEmpty').map(toPost);
+    async byIds(name, ids) {
+      return (await client.getMessages(entity(name), { ids })).filter((m) => m?.id && m.className !== 'MessageEmpty').map((m) => toPost(m, name));
     },
     /** Posts from `fromDate` until now, newest first. */
-    async *since(fromDate) {
-      for await (const m of client.iterMessages(source, {})) {
+    async *since(name, fromDate) {
+      for await (const m of client.iterMessages(entity(name), {})) {
         if (m.date * 1000 < fromDate.getTime()) break;
-        yield toPost(m);
+        yield toPost(m, name);
       }
     },
     async download(post) {
@@ -101,7 +144,7 @@ export function createGramAdapter(client, { channel, group }) {
     },
     async forward(post) {
       if (!target) return null;
-      const sent = await client.forwardMessages(target, { messages: [post.id], fromPeer: source });
+      const sent = await client.forwardMessages(target, { messages: [post.id], fromPeer: entity(post.channel) });
       return sent?.[0]?.id ?? null;
     },
     async reply(messageId, text) {

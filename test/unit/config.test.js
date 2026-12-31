@@ -72,8 +72,10 @@ test('telegram: off until configured; the channel name has no default (it stays 
   const t = loadConfig({ ...DB_ENV }).telegram;
   assert.deepEqual(t, {
     apiId: 0, apiHash: null, sessionFile: 'data/telegram.session', stateFile: 'data/telegram.json',
-    channel: null, pollIntervalSec: 120, fillIn: true,
+    channel: null, channels: [], compareOnly: [], pollIntervalSec: 120, fillIn: true,
   });
+  const two = loadConfig({ ...DB_ENV, TG_SOURCE_CHANNEL: '@first, second', TG_COMPARE_ONLY: '@second' }).telegram;
+  assert.deepEqual([two.channel, two.channels, two.compareOnly], ['first', ['first', 'second'], ['second']], 'several channels; the first is channel 1');
   const on = loadConfig({ ...DB_ENV, TG_API_ID: '12345', TG_API_HASH: 'abc', TG_SOURCE_CHANNEL: '@some_channel', TG_FILL_IN: 'true' }).telegram;
   assert.deepEqual([on.apiId, on.apiHash, on.channel, on.fillIn], [12345, 'abc', 'some_channel', true]);
   assert.throws(() => loadConfig({ ...DB_ENV, TG_API_ID: 'x' }), /TG_API_ID/);

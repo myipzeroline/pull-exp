@@ -30,29 +30,41 @@ await runCli(async () => {
   try {
     await runMigrations(pool);
     const repos = createRepos(pool);
-    const adapter = createGramAdapter(client, { channel: tg.channel, group: null });
+    const adapter = createGramAdapter(client, { channels: tg.channels, channel: tg.channel, group: null });
     await adapter.resolve();
     const collector = createTelegramCollector({ adapter, reader, repos, log: silent, config: { ...tg, fillIn: false } });
-    const tally = { confirmed: 0, mismatch: 0, missing: 0, skipped: 0 };
-    const mismatches = [];
-    const reasons = new Map();
-    let n = 0;
-    for await (const post of adapter.since(new Date(Date.now() - days * 86_400_000))) {
-      const r = await collector.readPost(post).catch((err) => ({ outcome: 'skipped', reason: `ผิดพลาด: ${err.message}` }));
-      tally[r.outcome] += 1;
-      n += 1;
-      if (r.outcome === 'mismatch') mismatches.push(`${r.name} ${r.draw.drawDate}: อ่านได้ ${r.draw.topNumber}/${r.draw.bottomNumber} · ในระบบ ${r.stored.topNumber}/${r.stored.bottomNumber}`);
-      if (r.outcome === 'skipped') reasons.set(r.reason.replace(/ \(อ่านได้.*$/, ''), (reasons.get(r.reason.replace(/ \(อ่านได้.*$/, '')) ?? 0) + 1);
-      if (n % 25 === 0) console.log(`…อ่านแล้ว ${n} โพสต์`);
+    const from = new Date(Date.now() - days * 86_400_000);
+    for (const [i, name] of (tg.channels.length ? tg.channels : [tg.channel]).entries()) {
+      if (!adapter.available().includes(name)) {
+        console.log(`\nช่อง ${i + 1} (@${name}): เปิดช่องไม่ได้ — ${adapter.problems[name]}`);
+        continue;
+      }
+      const tally = { confirmed: 0, longer: 0, mismatch: 0, missing: 0, pending: 0, skipped: 0 };
+      const mismatches = [];
+      const reasons = new Map();
+      let n = 0;
+      for await (const post of adapter.since(name, from)) {
+        if (post.fromMember) continue; // in a group only the group itself and its admins count
+        const r = await collector.readPost(post).catch((err) => ({ outcome: 'skipped', reason: `ผิดพลาด: ${err.message}` }));
+        tally[r.outcome] += 1;
+        n += 1;
+        if (r.outcome === 'mismatch') mismatches.push(`${r.name} ${r.draw.drawDate}: อ่านได้ ${r.draw.topNumber}/${r.draw.bottomNumber} · ในระบบ ${r.stored.topNumber}/${r.stored.bottomNumber}`);
+        const why = r.outcome === 'skipped' ? r.reason.replace(/ \(อ่านได้.*$/, '') : null;
+        if (why) reasons.set(why, (reasons.get(why) ?? 0) + 1);
+        if (n % 25 === 0) console.log(`…ช่อง ${i + 1}: อ่านแล้ว ${n} โพสต์`);
+      }
+      const compared = tally.confirmed + tally.longer + tally.mismatch;
+      const agreed = tally.confirmed + tally.longer;
+      console.log(`\nช่อง ${i + 1} (@${name}): อ่าน ${n} โพสต์ย้อนหลัง ${days} วัน${tg.compareOnly.includes(name) ? ' (อ่านเทียบอย่างเดียว)' : ''}`);
+      console.log(`  ตรงกับผลในระบบ  ${agreed}${compared ? `  (${((agreed / compared) * 100).toFixed(1)}% ของที่เทียบได้)` : ''}`);
+      console.log(`    มีเลขเต็มกว่าที่เก็บ ${tally.longer}  (จะเติมเลขเต็มให้)`);
+      console.log(`  ไม่ตรง           ${tally.mismatch}`);
+      console.log(`  ในระบบยังไม่มี    ${tally.missing}`);
+      console.log(`  การ์ดรอผล        ${tally.pending}`);
+      console.log(`  ข้าม             ${tally.skipped}`);
+      for (const m of mismatches.slice(0, 20)) console.log(`    ไม่ตรง: ${m}`);
+      for (const [reason, count] of [...reasons].sort((a, b) => b[1] - a[1]).slice(0, 10)) console.log(`    ข้าม ${count}: ${reason}`);
     }
-    const compared = tally.confirmed + tally.mismatch;
-    console.log(`\nอ่าน ${n} โพสต์ย้อนหลัง ${days} วัน`);
-    console.log(`  ตรงกับผลในระบบ  ${tally.confirmed}${compared ? `  (${((tally.confirmed / compared) * 100).toFixed(1)}% ของที่เทียบได้)` : ''}`);
-    console.log(`  ไม่ตรง           ${tally.mismatch}`);
-    console.log(`  ในระบบยังไม่มี    ${tally.missing}  (ถ้าเปิด TG_FILL_IN จะเติมให้)`);
-    console.log(`  ข้าม             ${tally.skipped}`);
-    for (const m of mismatches.slice(0, 20)) console.log(`    ไม่ตรง: ${m}`);
-    for (const [reason, count] of [...reasons].sort((a, b) => b[1] - a[1]).slice(0, 10)) console.log(`    ข้าม ${count}: ${reason}`);
     return 0;
   } finally {
     await reader.close();

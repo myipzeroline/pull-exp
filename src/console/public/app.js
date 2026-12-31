@@ -447,7 +447,7 @@ const pairText = (top, bottom) => `${top} · ล่าง ${bottom}`;
 /** "999999 · ล่าง 11 → 605203 · ล่าง 01": the old value struck through, the new one strong. */
 const change = (oldTop, oldBottom, newTop, newBottom) => h('span', { class: 'chg' },
   h('s', { text: pairText(oldTop, oldBottom) }), icon('arrow'), h('strong', { text: pairText(newTop, newBottom) }));
-const ORIGIN = { source: 'ระบบอัปเดตผล', manual: 'แก้โดยทีม', unlock: 'ยกเลิกการแก้ของทีม' };
+const ORIGIN = { source: 'ระบบอัปเดตผล', manual: 'แก้โดยทีม', unlock: 'ยกเลิกการแก้ของทีม', telegram: 'เติมเลขเต็มจาก Telegram' };
 const originText = (r) => (r.origin === 'source' ? ORIGIN.source : `${ORIGIN[r.origin] ?? r.origin}${r.actorLabel ? ` · ${r.actorLabel}` : ''}`);
 
 /** Status of one stored draw: corrected by the team (how often), or confirmed by the team as it was. */
@@ -945,7 +945,7 @@ function keysPage(ctx) {
 // ---------- receiver ----------
 
 const TG_STATUS = {
-  inserted: ['ok', 'บันทึกแล้ว'], confirmed: ['ok', 'ตรงกับที่มี'], read: ['info', 'อ่านได้'], mismatch: ['err', 'ไม่ตรง'],
+  inserted: ['ok', 'บันทึกแล้ว'], upgraded: ['ok', 'เติมเลขเต็ม'], confirmed: ['ok', 'ตรงกับที่มี'], read: ['info', 'อ่านได้'], mismatch: ['err', 'ไม่ตรง'],
   pending: ['wait', 'รอผล'], skipped: ['idle', 'ข้าม'],
 };
 
@@ -990,7 +990,7 @@ async function assignDialog(post, onDone) {
     if (!isYmd(body.date)) throw new Error('เลือกงวดวันที่');
     if (!body.top || !body.bottom) throw new Error('ใส่ผลรางวัลและ 2 ตัวล่าง');
     if (body.reason.length < 3) throw new Error('ใส่เหตุผลอย่างน้อย 3 ตัวอักษร');
-    await api(`/receiver/posts/${post.messageId}/assign`, { method: 'POST', body });
+    await api(`/receiver/posts/${post.source ?? 1}/${post.messageId}/assign`, { method: 'POST', body });
     m.close();
     toast('บันทึกผลแล้ว API แสดงผลใหม่ภายใน 1 นาที');
     await onDone?.();
@@ -1003,7 +1003,7 @@ function setupSection(t) {
   return section({ title: 'ตั้งค่าการรับผล', sub: 'ทำครั้งเดียวบน server' },
     h('p', { class: 'note', text: 'ระบบรับผลหวยจากรูปที่ช่อง Telegram โพสต์ โดยใช้บัญชี Telegram ของระบบส่งต่อรูปเข้ากลุ่มรับผลของทีม แล้วอ่านตัวเลขจากรูป' }),
     h('ol', { class: 'steps' }, [
-      ['บัญชีระบบ', 'สร้าง api_id / api_hash ด้วยบัญชี Telegram ของระบบที่ my.telegram.org แล้วใส่ TG_API_ID, TG_API_HASH และ TG_SOURCE_CHANNEL ใน .env'],
+      ['บัญชีระบบ', 'สร้าง api_id / api_hash ด้วยบัญชี Telegram ของระบบที่ my.telegram.org แล้วใส่ TG_API_ID, TG_API_HASH และ TG_SOURCE_CHANNEL ใน .env (หลายช่องคั่นด้วย , )'],
       ['ล็อกอิน', 'รัน npm run tg:login แล้วใส่เบอร์และรหัสที่ Telegram ส่งมา'],
       ['สร้างกลุ่ม', 'รัน npm run tg:setup ระบบจะสร้างกลุ่มและให้ลิงก์เชิญทีม'],
       ['ทดสอบ', 'รัน npm run tg:check -- --days 3 เพื่อเทียบผลที่อ่านได้กับที่มีในระบบ'],
@@ -1019,13 +1019,22 @@ const assignButton = (r) => (isAdmin() && r.status === 'skipped'
   : null);
 
 /** Which machine reads Telegram, the connection, today's outcomes and the latest posts. */
+/** "บันทึกแล้ว 34 · ตรงกับที่มี 3 · …" for one day's outcomes. */
+const dayCounts = (today = {}) => [['บันทึกแล้ว', today.inserted], ['เติมเลขเต็ม', today.upgraded], ['ตรงกับที่มี', today.confirmed],
+  ['อ่านได้ (ยังไม่บันทึก)', today.read], ['ไม่ตรง', today.mismatch], ['รอผล', today.pending], ['ข้าม', today.skipped]]
+  .filter(([, n]) => n).map(([label, n]) => `${label} ${int(n)}`).join(' · ') || 'ยังไม่มีโพสต์วันนี้';
+
 function receiverSections(worker, t) {
   const st = t.state ?? {};
   const today = t.today ?? {};
-  const counts = [['บันทึกแล้ว', today.inserted], ['ตรงกับที่มี', today.confirmed], ['อ่านได้ (ยังไม่บันทึก)', today.read], ['ไม่ตรง', today.mismatch],
-    ['รอผล', today.pending], ['ข้าม', today.skipped]]
-    .filter(([, n]) => n).map(([label, n]) => `${label} ${int(n)}`).join(' · ') || 'ยังไม่มีโพสต์วันนี้';
   const live = worker?.active && st.connected;
+  const several = (t.sources?.length ?? 0) > 1;
+  // with several channels: one line each, by number (the console never names a channel)
+  const perSource = several ? t.sources.map((x) => [`ช่อง ${x.index}`, h('span', null,
+    x.live?.problem ? [badge('err', 'เปิดช่องไม่ได้'), ' ', h('span', { class: 't-sub', text: x.live.problem })] : null,
+    x.compareOnly ? [badge('info', 'อ่านเทียบอย่างเดียว'), ' '] : null,
+    dayCounts(x.today), x.today?.lastPostAt ? h('span', { class: 't-sub', text: `โพสต์ล่าสุด ${dateTimeTh(x.today.lastPostAt)}` }) : null)]) : [];
+  const from = (r) => (several ? `ช่อง ${r.source} · ` : '');
   return [
     section({ title: 'ตัวรับผล' },
       h('div', { class: 'health' },
@@ -1035,14 +1044,17 @@ function receiverSections(worker, t) {
       kvList([
         worker ? ['เครื่องที่รับผล', h('span', { class: 'mono', text: worker.holder })] : null,
         ['โพสต์ล่าสุด', today.lastPostAt ? `${dateTimeTh(today.lastPostAt)} (${ago(today.lastPostAt)})` : 'ยังไม่มี'],
-        ['วันนี้', counts],
+        ['วันนี้', dayCounts(today)],
+        ...perSource,
       ]),
-      h('p', { class: 'note', text: 'บันทึกเฉพาะงวดที่ยังไม่มี ไม่เขียนทับผลเดิม ถ้าอ่านได้ไม่ตรงกับในระบบ จะขึ้นเตือนที่หน้าภาพรวมให้ทีมตรวจ หวยที่เก็บเลขเต็ม 5–6 หลัก ถ้ารูปมีแค่ 3 ตัวบนกับ 2 ตัวล่าง จะบันทึกเลข 3 ตัวบน' })),
+      h('p', { class: 'note', text: several
+        ? 'ช่องไหนโพสต์ก่อนบันทึกก่อน อีกช่องใช้ยืนยัน ถ้าได้เลขเต็ม 5–6 หลักที่ 3 ตัวบนกับ 2 ตัวล่างตรงกัน จะเติมเลขเต็มให้ผลที่มีแค่ 3 ตัวบน ไม่เขียนทับผลที่ทีมแก้ ถ้าอ่านได้ไม่ตรงกัน จะขึ้นเตือนที่หน้าภาพรวมให้ทีมตรวจ'
+        : 'บันทึกเฉพาะงวดที่ยังไม่มี ไม่เขียนทับผลเดิม ถ้าอ่านได้ไม่ตรงกับในระบบ จะขึ้นเตือนที่หน้าภาพรวมให้ทีมตรวจ หวยที่เก็บเลขเต็ม 5–6 หลัก ถ้ารูปมีแค่ 3 ตัวบนกับ 2 ตัวล่าง จะบันทึกเลข 3 ตัวบน' })),
     section({ title: 'โพสต์ล่าสุด', flush: true }, t.recent?.length ? [
       // phones: one stacked item per post (a four-column table squeezes the names to a word per line)
       h('ul', { class: 'revs only-narrow pad' }, t.recent.map((r) => {
         const [kind, label] = TG_STATUS[r.status] ?? ['idle', r.status];
-        const notes = [timeTh(r.postedAt), r.drawDate ? `งวด ${dateTh(r.drawDate)}` : null,
+        const notes = [`${from(r)}${timeTh(r.postedAt)}`, r.drawDate ? `งวด ${dateTh(r.drawDate)}` : null,
           r.status === 'mismatch' ? `ในระบบ ${pairText(r.storedTop, r.storedBottom)}` : null, r.reason].filter(Boolean).join(' · ');
         return h('li', null,
           h('span', { class: 'post-head' }, h('strong', { text: r.name ?? 'ไม่ทราบชื่อหวย' }), badge(kind, label)),
@@ -1055,7 +1067,7 @@ function receiverSections(worker, t) {
       h('tbody', null, t.recent.map((r) => {
         const [kind, label] = TG_STATUS[r.status] ?? ['idle', r.status];
         return h('tr', null,
-          h('td', { class: 'nowrap', text: timeTh(r.postedAt) }),
+          h('td', { class: 'nowrap' }, h('span', { text: timeTh(r.postedAt) }), several ? h('span', { class: 't-sub', text: `ช่อง ${r.source}` }) : null),
           h('td', null, h('span', { text: r.name ?? '–' }), r.drawDate ? h('span', { class: 't-sub', text: dateTh(r.drawDate) }) : null),
           h('td', { class: 'numcell', text: r.topNumber ? pairText(r.topNumber, r.bottomNumber) : '–' }),
           h('td', null, badge(kind, label),
@@ -1182,7 +1194,7 @@ const ACTIONS = {
   'login.recovery_code': 'เข้าระบบด้วยรหัสสำรอง', 'me.recovery_codes': 'สร้างรหัสสำรองใหม่',
   'draw.corrected': 'ระบบอัปเดตผล', 'draw.conflict': 'ผลที่ทีมแก้ไม่ตรงกับข้อมูลที่เข้ามา', 'draw.override': 'แก้ผล', 'draw.lock': 'ยืนยันผล',
   'draw.unlock': 'ยกเลิกการแก้ของทีม', 'draw.telegram': 'บันทึกผลจาก Telegram', 'draw.telegram_mismatch': 'ผลที่อ่านจากรูปไม่ตรงกับในระบบ',
-  'draw.telegram_assign': 'บันทึกผลจากโพสต์ที่ข้าม',
+  'draw.telegram_assign': 'บันทึกผลจากโพสต์ที่ข้าม', 'draw.telegram_complete': 'เติมเลขเต็มจาก Telegram',
 };
 const FIELDS = { name: 'ชื่อ', role: 'สิทธิ์', isActive: 'สถานะ', allowedOrigins: 'เว็บที่อนุญาต', rateLimitPerMin: 'จำกัด/นาที' };
 function showValue(field, v) {

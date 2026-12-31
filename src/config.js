@@ -75,6 +75,9 @@ export function loadConfig(env = process.env) {
     problems.push('CONSOLE_SECRET must be 32 random bytes in base64 (generate: node -e "console.log(crypto.randomBytes(32).toString(\'base64\'))")');
   }
 
+  const names = (name) => (str(name) ?? '').split(',').map((s) => s.trim().replace(/^@/, '')).filter(Boolean);
+  const channels = names('TG_SOURCE_CHANNEL');
+
   const corsRaw = str('CORS_ORIGINS', '*');
   const corsOrigins = corsRaw === '*' ? '*' : corsRaw.split(',').map((s) => s.trim()).filter(Boolean);
 
@@ -114,8 +117,11 @@ export function loadConfig(env = process.env) {
       apiHash: str('TG_API_HASH') ?? null,
       sessionFile: str('TG_SESSION_FILE', 'data/telegram.session'),
       stateFile: str('TG_STATE_FILE', 'data/telegram.json'),
-      // no default on purpose: which channel is read stays in .env, not in the code
-      channel: str('TG_SOURCE_CHANNEL')?.replace(/^@/, '') ?? null,
+      // no default on purpose: which channels are read stays in .env, not in the code ("a,b": channel 1, channel 2)
+      channel: channels[0] ?? null,
+      channels,
+      // channels that are only read and compared (never written): a new channel until its readings look right
+      compareOnly: names('TG_COMPARE_ONLY'),
       pollIntervalSec: int('TG_POLL_INTERVAL_SEC', 120, { min: 30, max: 3600 }),
       // store the results read from the images (false = read and report only, e.g. while checking a new setup)
       fillIn: bool('TG_FILL_IN', true),

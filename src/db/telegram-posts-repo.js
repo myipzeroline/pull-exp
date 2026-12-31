@@ -1,6 +1,6 @@
 const COLUMNS = `channel, message_id AS messageId, posted_at AS postedAt, status, reason, title, lottery_slug AS lotterySlug,
   draw_date AS drawDate, top_number AS topNumber, bottom_number AS bottomNumber, stored_top AS storedTop, stored_bottom AS storedBottom`;
-const STATUSES = ['inserted', 'confirmed', 'read', 'mismatch', 'pending', 'skipped'];
+const STATUSES = ['inserted', 'upgraded', 'confirmed', 'read', 'mismatch', 'pending', 'skipped'];
 
 /** Telegram result posts and what was done with each (one row per channel message). */
 export function createTelegramPostsRepo(db) {

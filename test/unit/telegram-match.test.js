@@ -83,7 +83,7 @@ test('compare with what we already have', () => {
   assert.equal(compare(d, { topNumber: '485', bottomNumber: '80' }), 'mismatch');
   assert.equal(compare(d, { topNumber: '07484', bottomNumber: '80' }), 'confirmed', 'a stored full number ending in the 3 read digits agrees');
   assert.equal(compare(d, { topNumber: '07485', bottomNumber: '80' }), 'mismatch');
-  assert.equal(compare({ topNumber: '07484', bottomNumber: '80' }, { topNumber: '484', bottomNumber: '80' }), 'confirmed', 'and the other way round');
+  assert.equal(compare({ topNumber: '07484', bottomNumber: '80' }, { topNumber: '484', bottomNumber: '80' }), 'longer', 'the full number for a stored 3-digit one');
   assert.equal(compare({ topNumber: '07484', bottomNumber: '81' }, { topNumber: '484', bottomNumber: '80' }), 'mismatch');
 });
 

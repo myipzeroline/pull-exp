@@ -9,18 +9,21 @@ const LOTTERIES = [
   { slug: 'hs-st-m', nameTh: 'หุ้นฮั่งเส็ง ST เช้า', drawTime: '11:00', isActive: true },
 ];
 const CARD = (title, top, bottom) => `${title}\n3ตัวบน ${top}\n2ตัวล่าง ${bottom}\nผลรางวัลโดย example.com`;
-const post = (id, text, at = '2026-12-31T10:36:00', hasPhoto = true) => ({ id, date: bkk(at), hasPhoto, text });
+const post = (id, text, at = '2026-12-31T10:36:00', hasPhoto = true, extra = {}) => ({ id, date: bkk(at), hasPhoto, text, channel: 'chan', caption: '', ...extra });
 
-function fakes({ fillIn = true, stored = {}, now = undefined } = {}) {
-  const calls = { forwarded: [], replies: [], fillIn: [], history: [], latest: [], since: [], audit: [], intervals: 0 };
+function fakes({ fillIn = true, stored = {}, now = undefined, channels = ['chan'], compareOnly = [], topLen = 3 } = {}) {
+  const calls = { forwarded: [], replies: [], fillIn: [], complete: [], history: [], latest: [], since: [], audit: [], intervals: 0 };
+  // posts of the first channel are keyed by message id alone (most tests use one channel), others by "channel:id"
+  const key = (channel, id) => (channel === 'chan' ? id : `${channel}:${id}`);
   const posts = new Map();
   const draws = new Map(Object.entries(stored));
+  const mine = (list, channel) => (list ?? []).filter((p) => p.channel === channel);
   const adapter = {
     async resolve() {},
     onPost(h) { this.handler = h; },
-    async history({ minId, limit }) { calls.history.push({ minId, limit }); return this.backlog ?? []; },
-    async latest(limit) { calls.latest.push(limit); return this.recent ?? []; },
-    async *since(from) { calls.since.push(from); for (const p of this.older ?? []) yield p; },
+    async history(channel, { minId, limit }) { calls.history.push({ channel, minId, limit }); return mine(this.backlog, channel); },
+    async latest(channel, limit) { calls.latest.push(limit); return mine(this.recent, channel); },
+    async *since(channel, from) { calls.since.push(from); for (const p of mine(this.older, channel)) yield p; },
     async download(p) { if (p.text === 'BOOM') throw new Error('download failed'); return Buffer.from(p.text); },
     async forward(p) { calls.forwarded.push(p.id); return 1000 + p.id; },
     async reply(id, text) { calls.replies.push({ id, text }); },
@@ -31,27 +34,39 @@ function fakes({ fillIn = true, stored = {}, now = undefined } = {}) {
     audit: { record: async (e) => { calls.audit.push(e); } },
     lotteries: { list: async () => LOTTERIES },
     draws: {
-      shapes: async () => new Map([['hs-vip-m', { topLen: 3, bottomLen: 2 }], ['hs-st-m', { topLen: 3, bottomLen: 2 }]]),
+      shapes: async () => new Map([['hs-vip-m', { topLen, bottomLen: 2 }], ['hs-st-m', { topLen, bottomLen: 2 }]]),
       publishTimes: async () => [],
       get: async (slug, date) => draws.get(`${slug}|${date}`) ?? null,
       fillIn: async (d) => {
         calls.fillIn.push(d);
         const k = `${d.slug}|${d.drawDate}`;
         if (draws.has(k)) return 'exists';
-        draws.set(k, d);
+        draws.set(k, { ...d, origin: 'telegram' });
         return 'inserted';
+      },
+      complete: async (d) => {
+        calls.complete.push(d);
+        const k = `${d.slug}|${d.drawDate}`;
+        const cur = draws.get(k);
+        if (!cur || cur.origin !== 'telegram' || !d.topNumber.endsWith(cur.topNumber) || d.bottomNumber !== cur.bottomNumber) return 'unchanged';
+        draws.set(k, { ...cur, topNumber: d.topNumber });
+        return 'completed';
       },
     },
     telegramPosts: {
-      record: async (p) => { posts.set(p.messageId, p); },
-      has: async (_c, id) => posts.has(id),
-      lastMessageId: async () => (posts.size ? Math.max(...posts.keys()) : null),
-      unstored: async ({ since, statuses }) => [...posts.values()]
-        .filter((p) => statuses.includes(p.status) && p.postedAt >= since).map((p) => p.messageId).sort((a, b) => a - b),
+      record: async (p) => { posts.set(key(p.channel ?? 'chan', p.messageId), p); },
+      has: async (c, id) => posts.has(key(c, id)),
+      lastMessageId: async (c) => {
+        const ids = [...posts.values()].filter((p) => (p.channel ?? 'chan') === c).map((p) => p.messageId);
+        return ids.length ? Math.max(...ids) : null;
+      },
+      unstored: async ({ channel, since, statuses }) => [...posts.values()]
+        .filter((p) => (p.channel ?? 'chan') === channel && statuses.includes(p.status) && p.postedAt >= since).map((p) => p.messageId).sort((a, b) => a - b),
     },
   };
   const timers = { setInterval: () => { calls.intervals += 1; return 1; }, clearInterval: () => {} };
-  const collector = createTelegramCollector({ adapter, reader, repos, log: silentLog, config: { channel: 'chan', fillIn, pollIntervalSec: 120 }, timers, now });
+  const config = { channel: channels[0], channels, compareOnly, fillIn, pollIntervalSec: 120 };
+  const collector = createTelegramCollector({ adapter, reader, repos, log: silentLog, config, timers, now });
   return { collector, adapter, calls, posts, draws };
 }
 
@@ -144,7 +159,7 @@ describe('telegram collector', () => {
     await again.collector.handle(post(20, CARD('ฮังเสิง VIP เชซ้า', '484', '80')));
     again.adapter.backlog = [post(21, CARD('หุ้นฮังเสิง ST เช้า', '182', '19'), '2026-12-31T11:00:20')];
     await again.collector.start();
-    assert.deepEqual(again.calls.history, [{ minId: 20, limit: 500 }]);
+    assert.deepEqual(again.calls.history, [{ channel: 'chan', minId: 20, limit: 500 }]);
     assert.equal(again.posts.get(21).status, 'inserted');
     await again.collector.stop();
   });
@@ -156,7 +171,7 @@ describe('telegram collector', () => {
     f.posts.set(5, { messageId: 5, postedAt: bkk('2026-12-31T10:36:00'), status: 'read' });
     f.posts.set(6, { messageId: 6, postedAt: bkk('2026-12-31T11:01:00'), status: 'skipped' });
     f.posts.set(7, { messageId: 7, postedAt: bkk('2026-12-31T11:02:00'), status: 'inserted' });
-    f.adapter.byIds = async (ids) => {
+    f.adapter.byIds = async (_channel, ids) => {
       f.calls.byIds = ids;
       return [post(5, CARD('ฮังเสิง VIP เชซ้า', '484', '80')), post(6, CARD('หุ้นฮั่งเส็ง ST เช้า', '182', '19'), '2026-12-31T11:01:00')];
     };
@@ -170,7 +185,7 @@ describe('telegram collector', () => {
   test('with fill-in off a post that was only read is not read again (nothing would change)', async () => {
     const f = fakes({ fillIn: false, now: () => bkk('2026-12-31T12:00:00') });
     f.posts.set(5, { messageId: 5, postedAt: bkk('2026-12-31T10:36:00'), status: 'read' });
-    f.adapter.byIds = async (ids) => { f.calls.byIds = ids; return []; };
+    f.adapter.byIds = async (_channel, ids) => { f.calls.byIds = ids; return []; };
     await f.collector.start();
     assert.equal(f.calls.byIds, undefined);
   });
@@ -213,6 +228,69 @@ describe('telegram collector', () => {
     await f.collector.start();
     assert.equal(f.posts.get(15).status, 'inserted', 'missed by the first start: read now');
     assert.deepEqual(f.calls.forwarded, [22], 'only the fresh one goes into the group');
+  });
+
+  const FULL = (title, prize, top, bottom) => `${title}\nรางวัลพิเศษ\n${prize}\n3 ตัวบน\n2 ตัวล่าง\n${top}\n${bottom}\nexample.com`;
+
+  test('the caption under a post names the lottery and its draw date; the card then only needs its numbers', async () => {
+    const f = fakes();
+    await f.collector.handle(post(30, 'ผ example.0อทา\n3ตัวบน 484\n2ตัวล่าง 80', '2026-12-31T10:36:00', true,
+      { caption: '🎰 ผลหวยฮั่งเส็ง VIP เช้าออกแล้ว\nงวดวันที่ 31 ธันวาคม 2569' }));
+    const rec = f.posts.get(30);
+    assert.deepEqual([rec.status, rec.lotterySlug, rec.drawDate], ['inserted', 'hs-vip-m', '2026-12-31']);
+    await f.collector.handle(post(31, CARD('ฮังเสิง VIP เชซ้า', '484', '80'), '2026-12-31T10:36:00', true,
+      { caption: 'ผลหวยฮั่งเส็ง VIP เช้าออกแล้ว\nงวดวันที่ 28 ธันวาคม 2569' }));
+    assert.deepEqual([f.posts.get(31).status, /วันที่/.test(f.posts.get(31).reason)], ['skipped', true], 'a date far from the post time is not trusted');
+  });
+
+  test('a full number from another post completes a stored 3-digit result (same 3 ตัวบน and 2 ตัวล่าง)', async () => {
+    const f = fakes({ topLen: 5, stored: { 'hs-vip-m|2026-12-31': { topNumber: '484', bottomNumber: '80', origin: 'telegram' } } });
+    await f.collector.handle(post(32, FULL('ฮังเสิง VIP เชซ้า', '6 54 8 4', '484', '80')));
+    assert.equal(f.posts.get(32).status, 'upgraded');
+    assert.deepEqual(f.calls.complete.map((d) => [d.slug, d.drawDate, d.topNumber, d.bottomNumber]), [['hs-vip-m', '2026-12-31', '65484', '80']]);
+    assert.ok(f.calls.audit.some((e) => e.action === 'draw.telegram_complete'));
+    assert.match(f.calls.replies[0].text, /^\[เติมเลขเต็ม\]/);
+    const team = fakes({ topLen: 5, stored: { 'hs-vip-m|2026-12-31': { topNumber: '484', bottomNumber: '80', origin: 'manual' } } });
+    await team.collector.handle(post(33, FULL('ฮังเสิง VIP เชซ้า', '6 54 8 4', '484', '80')));
+    assert.equal(team.posts.get(33).status, 'confirmed', 'a result the team set is left alone');
+  });
+
+  test('a compare-only channel never writes: a missing draw is only read, a fuller number too', async () => {
+    const f = fakes({ channels: ['chan', 'chan2'], compareOnly: ['chan2'], topLen: 5,
+      stored: { 'hs-st-m|2026-12-31': { topNumber: '182', bottomNumber: '19', origin: 'telegram' } } });
+    await f.collector.handle(post(40, FULL('ฮังเสิง VIP เชซ้า', '6 54 8 4', '484', '80'), '2026-12-31T10:36:00', true, { channel: 'chan2' }));
+    await f.collector.handle(post(41, FULL('หุ้นฮั่งเส็ง ST เช้า', '3 21 8 2', '182', '19'), '2026-12-31T11:01:00', true, { channel: 'chan2' }));
+    assert.deepEqual([f.posts.get('chan2:40').status, f.posts.get('chan2:41').status], ['read', 'read']);
+    assert.deepEqual([f.calls.fillIn.length, f.calls.complete.length], [0, 0]);
+    assert.deepEqual(f.collector.state().sources.map((s) => [s.index, s.compareOnly, s.handled]), [[1, false, 0], [2, true, 2]]);
+  });
+
+  test('in a group only the channel itself or its admins count: a post by a member is ignored', async () => {
+    const f = fakes();
+    await f.collector.handle(post(50, CARD('ฮังเสิง VIP เชซ้า', '111', '22'), '2026-12-31T10:36:00', true, { fromMember: true }));
+    assert.equal(f.posts.has(50), false);
+    assert.deepEqual([f.calls.forwarded, f.calls.fillIn], [[], []]);
+  });
+
+  test('every channel is caught up at start, each after its own last handled post', async () => {
+    const f = fakes({ channels: ['chan', 'chan2'], now: () => bkk('2026-12-31T12:00:00') });
+    await f.collector.handle(post(20, CARD('ฮังเสิง VIP เชซ้า', '484', '80')));
+    await f.collector.handle(post(7, CARD('หุ้นฮั่งเส็ง ST เช้า', '182', '19'), '2026-12-31T11:01:00', true, { channel: 'chan2' }));
+    await f.collector.start();
+    assert.deepEqual(f.calls.history.map((h) => [h.channel, h.minId]), [['chan', 20], ['chan2', 7]]);
+    assert.equal(f.calls.since.length, 2);
+    await f.collector.stop();
+  });
+
+  test('a channel it cannot open (e.g. a group waiting for approval) is reported; the other channels still run', async () => {
+    const f = fakes({ channels: ['chan', 'chan2'] });
+    f.adapter.available = () => ['chan'];
+    f.adapter.problems = { chan2: 'INVITE_REQUEST_SENT' };
+    await f.collector.start();
+    assert.deepEqual(f.calls.history.map((h) => h.channel).concat(f.calls.since.length), [1], 'only channel 1 is read (once, the last 24 h)');
+    assert.deepEqual(f.collector.state().sources.map((x) => [x.index, x.problem ?? null]), [[1, null], [2, 'INVITE_REQUEST_SENT']]);
+    assert.equal(f.collector.state().connected, true);
+    await f.collector.stop();
   });
 });
 

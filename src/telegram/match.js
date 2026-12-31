@@ -93,12 +93,16 @@ export function toDraw(card, lottery, shape, offset, drawAt) {
   return { draw: { slug: lottery.slug, drawDate, drawTime: lottery.drawTime ?? null, topNumber: top, bottomNumber: bottom } };
 }
 
-/** What a reading means against what we already store (3 ตัวบน agree with a full number that ends in them). */
+/**
+ * What a reading means against what we already store: 3 ตัวบน agree with a full number that ends in them; a full
+ * number read for a stored 3-digit one is 'longer' (it can complete it).
+ */
 export function compare(draw, stored) {
   if (!stored) return 'missing';
   const [a, b] = [stored.topNumber ?? '', draw.topNumber ?? ''];
-  const sameTop = a.length >= b.length ? a.endsWith(b) : b.endsWith(a);
-  return sameTop && Math.min(a.length, b.length) >= 3 && stored.bottomNumber === draw.bottomNumber ? 'confirmed' : 'mismatch';
+  if (stored.bottomNumber !== draw.bottomNumber || Math.min(a.length, b.length) < 3) return 'mismatch';
+  if (a === b || (a.length > b.length && a.endsWith(b))) return 'confirmed';
+  return b.endsWith(a) ? 'longer' : 'mismatch';
 }
 
 /**

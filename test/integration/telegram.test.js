@@ -54,6 +54,26 @@ describe('telegram storage', { skip: skipIfNoDb }, () => {
     });
   });
 
+  test('complete: a 3-digit Telegram result gets its full number (revision, history); anything else is left alone', async () => {
+    await withRollback(pool, async (conn) => {
+      const { lotteries, draws } = createRepos(conn);
+      await lotteries.upsertMany([lottery('zz-test-cp')]);
+      await draws.fillIn({ slug: 'zz-test-cp', drawDate: '2026-12-31', drawTime: '16:00', topNumber: '294', bottomNumber: '80' });
+      const full = (top, bottom, drawDate = '2026-12-31') => draws.complete({ slug: 'zz-test-cp', drawDate, topNumber: top, bottomNumber: bottom });
+      assert.equal(await full('65295', '80'), 'unchanged', 'not ending in the stored digits');
+      assert.equal(await full('65294', '81'), 'unchanged', 'another 2 ตัวล่าง');
+      assert.equal(await full('65294', '80'), 'completed');
+      const d = await draws.get('zz-test-cp', '2026-12-31');
+      assert.deepEqual([d.topNumber, d.revision, d.origin], ['65294', 2, 'telegram']);
+      assert.ok(d.correctedAt);
+      const rev = (await draws.revisions({ slug: 'zz-test-cp', page: 1, limit: 5 })).items[0];
+      assert.deepEqual([rev.oldTop, rev.newTop, rev.origin], ['294', '65294', 'telegram']);
+      assert.equal(await full('7765294', '80'), 'unchanged', 'only a 3-digit result is completed');
+      await draws.override('zz-test-cp', '2026-12-30', { top: '294', bottom: '80', reason: 'ทีมแก้', actor: { id: null, email: 'zz@example.com' } });
+      assert.equal(await full('65294', '80', '2026-12-30'), 'unchanged', 'a result the team set is never touched');
+    });
+  });
+
   test('unstored: posts since a time that were only read or skipped, oldest first', async () => {
     await withRollback(pool, async (conn) => {
       const { telegramPosts } = createRepos(conn);

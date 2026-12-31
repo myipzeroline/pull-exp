@@ -279,6 +279,29 @@ export function createDrawsRepo(db) {
       return rows;
     },
 
+    /**
+     * A 3-digit result read from Telegram whose full number arrived with the same 3 ตัวบน and 2 ตัวล่าง: store the full
+     * number (revision + 1, kept in the change history). Results the team set, or from elsewhere, are never touched.
+     * @returns {Promise<'completed'|'unchanged'>}
+     */
+    async complete({ slug, drawDate, topNumber, bottomNumber, now = new Date() }) {
+      return withTx(async (q) => {
+        const [rows] = await q.query(
+          `SELECT top_number AS topNumber, bottom_number AS bottomNumber, origin, locked FROM draws ${where} FOR UPDATE`,
+          [slug, drawDate],
+        );
+        const cur = rows[0];
+        if (!cur || cur.origin !== 'telegram' || cur.locked || cur.topNumber.length !== 3 || topNumber.length <= 3
+          || !topNumber.endsWith(cur.topNumber) || cur.bottomNumber !== bottomNumber) return 'unchanged';
+        await q.query(`UPDATE draws SET top_number = ?, revision = revision + 1, corrected_at = ? ${where}`, [topNumber, now, slug, drawDate]);
+        await addRevision({
+          slug, drawDate, from: nums(cur.topNumber, cur.bottomNumber), to: nums(topNumber, bottomNumber), origin: 'telegram',
+          reason: 'เลขเต็มจากโพสต์ Telegram (3 ตัวบนและ 2 ตัวล่างตรงกับที่มี)', at: now,
+        }, q);
+        return 'completed';
+      });
+    },
+
     /** Results per lottery and weekday (0 = Sunday) for draw dates in [from, to). */
     async weekdayCounts({ from, to }) {
       const [rows] = await db.query(

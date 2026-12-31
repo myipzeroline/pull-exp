@@ -30,7 +30,7 @@ export function createTelegramReader({ config, repos, log, timers = globalThis, 
       const group = d.readState(config.stateFile).group ?? null;
       if (!group) log.warn('no group yet (run npm run tg:setup): posts are read but not forwarded');
       ocr = d.createCardReader({ cachePath: 'data/tessdata' });
-      c = d.createTelegramCollector({ adapter: d.createGramAdapter(client, { channel: config.channel, group }), reader: ocr, repos, log, config });
+      c = d.createTelegramCollector({ adapter: d.createGramAdapter(client, { channels: config.channels, channel: config.channel, group }), reader: ocr, repos, log, config });
       if (!wanted) {
         await c.stop().catch(() => {}); // stopped while connecting: close the client again
         return;

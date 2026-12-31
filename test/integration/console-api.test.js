@@ -312,19 +312,40 @@ describe('console API: receiver status', { skip: skipIfNoDb }, () => {
       const v = client(app);
       await v.login('zz-viewer@example.com', PASSWORD);
       const body = { slug: 'zz-test-as', date: '2026-12-30', top: '239', bottom: '47', reason: 'ตรวจกับรูปในกลุ่มแล้ว' };
-      assert.equal((await v.req('POST', '/receiver/posts/501/assign', body)).statusCode, 403);
-      assert.equal((await c.req('POST', '/receiver/posts/999999/assign', body)).statusCode, 404);
-      assert.equal((await c.req('POST', '/receiver/posts/501/assign', { ...body, slug: 'zz-test-none' })).statusCode, 404);
-      const res = await c.req('POST', '/receiver/posts/501/assign', body);
+      assert.equal((await v.req('POST', '/receiver/posts/1/501/assign', body)).statusCode, 403);
+      assert.equal((await c.req('POST', '/receiver/posts/1/999999/assign', body)).statusCode, 404);
+      assert.equal((await c.req('POST', '/receiver/posts/1/501/assign', { ...body, slug: 'zz-test-none' })).statusCode, 404);
+      const res = await c.req('POST', '/receiver/posts/1/501/assign', body);
       assert.equal(res.statusCode, 200);
       const d = await repos.draws.get('zz-test-as', '2026-12-30');
       assert.deepEqual([d.topNumber, d.bottomNumber, d.locked, d.origin], ['239', '47', true, 'manual']);
       const post = (await repos.telegramPosts.recent({ channel: 'zz_channel', limit: 5 })).find((r) => r.messageId === 501);
       assert.deepEqual([post.status, post.lotterySlug, post.drawDate, post.topNumber], ['inserted', 'zz-test-as', '2026-12-30', '239']);
       assert.ok((await c.req('GET', '/audit?limit=5')).json().data.some((r) => r.action === 'draw.telegram_assign'));
-      assert.equal((await c.req('POST', '/receiver/posts/501/assign', body)).statusCode, 409, 'stored already');
+      assert.equal((await c.req('POST', '/receiver/posts/1/501/assign', body)).statusCode, 409, 'stored already');
       await repos.telegramPosts.record({ channel: 'zz_channel', messageId: 502, postedAt: at, status: 'skipped', reason: 'x' });
-      assert.equal((await c.req('POST', '/receiver/posts/502/assign', body)).statusCode, 409, 'that draw has a result: correct it on the lottery page instead');
+      assert.equal((await c.req('POST', '/receiver/posts/1/502/assign', body)).statusCode, 409, 'that draw has a result: correct it on the lottery page instead');
+      await app.close();
+    });
+  });
+
+  test('two channels: each has its own numbers by position (never its name); a compare-only one is marked', async () => {
+    await withRollback(pool, async (conn) => {
+      const { app, auth, repos } = await consoleApp(conn, { TG_API_ID: '1', TG_API_HASH: 'x', TG_SOURCE_CHANNEL: 'zz_first,zz_second', TG_COMPARE_ONLY: 'zz_second' });
+      await readyUser(auth);
+      const at = new Date();
+      await repos.telegramPosts.record({ channel: 'zz_first', messageId: 1, postedAt: at, status: 'inserted', topNumber: '484', bottomNumber: '80' });
+      await repos.telegramPosts.record({ channel: 'zz_second', messageId: 1, postedAt: new Date(at.getTime() + 1000), status: 'confirmed', topNumber: '65484', bottomNumber: '80' });
+      await repos.telegramPosts.record({ channel: 'zz_second', messageId: 2, postedAt: new Date(at.getTime() + 2000), status: 'skipped', reason: 'x', ocrText: 'ทดสอบ\n3ตัวบน 111\n2ตัวล่าง 22' });
+      const c = client(app);
+      await c.login('zz-admin@example.com', PASSWORD);
+      const tg = (await c.req('GET', '/receiver')).json().data.telegram;
+      assert.deepEqual(tg.sources.map((x) => [x.index, x.compareOnly, x.today.total]), [[1, false, 1], [2, true, 2]]);
+      assert.deepEqual([tg.today.inserted, tg.today.confirmed, tg.today.skipped, tg.today.total], [1, 1, 1, 3], 'all channels together');
+      assert.deepEqual(tg.recent.map((r) => [r.source, r.messageId, r.status]), [[2, 2, 'skipped'], [2, 1, 'confirmed'], [1, 1, 'inserted']], 'newest first');
+      assert.deepEqual(tg.recent[0].read, { top: '111', bottom: '22' });
+      assert.doesNotMatch(JSON.stringify(tg), /zz_first|zz_second/);
+      assert.equal((await c.req('POST', '/receiver/posts/3/2/assign', { slug: 'x', date: '2026-12-30', top: '111', bottom: '22', reason: 'ทดสอบ' })).statusCode, 404, 'no channel 3');
       await app.close();
     });
   });

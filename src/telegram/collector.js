@@ -1,5 +1,7 @@
-// Result posts from a Telegram channel → forwarded into our group → read → checked → (optionally) filled in.
-import { cleanTitle, parseCard } from './card.js';
+// Result posts from Telegram channels → forwarded into our group → read → checked → (optionally) filled in.
+// Several channels check each other: the first reading of a draw is stored, later ones confirm it (or complete a 3-digit
+// number with the full one), and a different reading is flagged for the team — never written over.
+import { cleanTitle, parseCaption, parseCard } from './card.js';
 import { compare, learnDateOffsets, matchLottery, toDraw } from './match.js';
 
 const CONTEXT_TTL_MS = 3_600_000; // lotteries, number shapes and date labelling are re-read hourly
@@ -13,16 +15,24 @@ const RETRY_WINDOW_MS = 24 * 3_600_000;
 /** "31/12/69" (Buddhist-era short year) from "2026-12-31". */
 const shortThaiDate = (ymd) => `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}/${String(Number(ymd.slice(0, 4)) + 543).slice(2)}`;
 const pair = (top, bottom) => `${top} · ล่าง ${bottom}`;
+const DAY_MS = 86_400_000;
+const daysApart = (a, b) => Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / DAY_MS;
 
 /**
  * @param {object} deps
- * @param {{ resolve, onPost, history, latest, since, byIds, download, forward, reply, close }} deps.adapter Telegram (see gram.js)
+ * @param {{ resolve, onPost, history, latest, since, byIds, download, forward, reply, close }} deps.adapter Telegram (see gram.js);
+ *   every post carries the channel it came from (post.channel)
  * @param {{ read(buffer): Promise<{ text: string }> }} deps.reader OCR
  */
 export function createTelegramCollector({ adapter, reader, repos, log, config, timers = globalThis, now = () => new Date() }) {
-  const channel = config.channel;
+  const channels = config.channels?.length ? config.channels : [config.channel];
+  const compareOnly = new Set(config.compareOnly ?? []);
+  // what each channel did, by its number (the console never names a channel)
+  const sources = channels.map((name, i) => ({ index: i + 1, compareOnly: compareOnly.has(name), lastPostAt: null, handled: 0 }));
+  const sourceOf = (channel) => sources[Math.max(0, channels.indexOf(channel))];
+  const writes = (channel) => Boolean(config.fillIn) && !compareOnly.has(channel);
   const state = { connected: false, fillIn: Boolean(config.fillIn), lastPostAt: null, lastError: null, handled: 0 };
-  const inFlight = new Map(); // message id → promise (live updates and re-reads can deliver the same post)
+  const inFlight = new Map(); // "channel:id" → promise (live updates and re-reads can deliver the same post)
   let context = null;
   let interval = null;
   let queue = Promise.resolve();
@@ -43,20 +53,30 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
     const ocr = await reader.read(await adapter.download(post));
     const card = parseCard(ocr.text);
     const ocrText = ocr.text.trim().slice(0, 2000);
-    const m = matchLottery([card.title, ocr.title ? cleanTitle(ocr.title) : null], post.date, c.lotteries);
-    if (m.reason) return { outcome: 'skipped', reason: m.reason, title: card.title, ocrText };
+    // a caption ("ผลหวย…ออกแล้ว · งวดวันที่ …") names the lottery better than OCR of the card title can
+    const caption = parseCaption(post.caption);
+    const m = matchLottery([caption?.name, card.title, ocr.title ? cleanTitle(ocr.title) : null], post.date, c.lotteries);
+    const title = caption?.name ?? card.title;
+    if (m.reason) return { outcome: 'skipped', reason: m.reason, title, ocrText };
     const lottery = c.lotteries.find((l) => l.slug === m.slug);
     const r = toDraw(card, lottery, c.shapes.get(m.slug), c.offsets.get(m.slug) ?? 0, m.drawAt);
-    if (r.reason) return { outcome: r.pending ? 'pending' : 'skipped', reason: r.reason, title: card.title, slug: m.slug, name: m.name, ocrText };
+    if (r.reason) return { outcome: r.pending ? 'pending' : 'skipped', reason: r.reason, title, slug: m.slug, name: m.name, ocrText };
+    if (caption?.date) {
+      if (daysApart(caption.date, r.draw.drawDate) > 1) {
+        return { outcome: 'skipped', reason: `วันที่ในโพสต์ (${caption.date}) ไม่ตรงกับเวลาโพสต์`, title, slug: m.slug, name: m.name, ocrText };
+      }
+      r.draw.drawDate = caption.date; // the channel's own label, e.g. for a draw after midnight
+    }
     const stored = await repos.draws.get(r.draw.slug, r.draw.drawDate);
-    return { outcome: compare(r.draw, stored), title: card.title, slug: m.slug, name: m.name, draw: r.draw, stored };
+    return { outcome: compare(r.draw, stored), title, slug: m.slug, name: m.name, draw: r.draw, stored };
   }
 
   function replyText(status, read) {
     const what = read.draw ? `${read.name} งวด ${shortThaiDate(read.draw.drawDate)}: ${pair(read.draw.topNumber, read.draw.bottomNumber)}` : '';
     switch (status) {
       case 'inserted': return `[บันทึกแล้ว] ${what}`;
-      case 'read': return `[อ่านได้ ยังไม่บันทึก] ${what} (เปิดบันทึกด้วย TG_FILL_IN=true)`;
+      case 'upgraded': return `[เติมเลขเต็ม] ${what} (เดิม ${read.stored.topNumber})`;
+      case 'read': return `[อ่านได้ ยังไม่บันทึก] ${what}`;
       case 'confirmed': return `[ตรงกับที่มี] ${what}`;
       case 'mismatch': return `[ไม่ตรง] ${what} แต่ในระบบเป็น ${pair(read.stored.topNumber, read.stored.bottomNumber)} (ไม่ได้แก้ของเดิม)`;
       case 'pending': return `[รอผล] ${read.name}: ${read.reason}`;
@@ -69,6 +89,8 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
    * `backlog`: read at start; one older than 30 min is read quietly (no forward, no reply) — the group gets fresh ones.
    */
   async function process(post, { retry = false, backlog = false } = {}) {
+    if (post.fromMember) return; // in a group only the channel itself or its admins count: a member may post anything
+    const channel = post.channel ?? channels[0];
     if (!retry && await repos.telegramPosts.has(channel, post.id)) return;
     const quiet = retry || (backlog && now().getTime() - post.date.getTime() > QUIET_AFTER_MS);
     const base = { channel, messageId: post.id, postedAt: post.date };
@@ -83,7 +105,10 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
     }
     let status = read.outcome;
     if (status === 'missing') {
-      status = config.fillIn ? ((await repos.draws.fillIn(read.draw)) === 'inserted' ? 'inserted' : 'confirmed') : 'read';
+      status = writes(channel) ? ((await repos.draws.fillIn(read.draw)) === 'inserted' ? 'inserted' : 'confirmed') : 'read';
+    }
+    if (status === 'longer') {
+      status = writes(channel) ? ((await repos.draws.complete(read.draw)) === 'completed' ? 'upgraded' : 'confirmed') : 'read';
     }
     await repos.telegramPosts.record({
       ...base, status, reason: read.reason ?? null, title: read.title ?? null, lotterySlug: read.slug ?? null,
@@ -98,6 +123,13 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
       log.info({ slug: read.slug, drawDate: read.draw.drawDate }, 'filled in a result read from telegram');
       await repos.audit?.record({ actor: null, action: 'draw.telegram', target, details: { to: read2 } });
     }
+    if (status === 'upgraded') {
+      log.info({ slug: read.slug, drawDate: read.draw.drawDate }, 'completed a stored 3-digit result with its full number');
+      await repos.audit?.record({
+        actor: null, action: 'draw.telegram_complete', target,
+        details: { from: { top: read.stored.topNumber, bottom: read.stored.bottomNumber }, to: read2 },
+      });
+    }
     if (status === 'mismatch') {
       log.warn({ slug: read.slug, drawDate: read.draw.drawDate }, 'telegram result differs from the stored one');
       await repos.audit?.record({
@@ -105,18 +137,22 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
         details: { read: read2, stored: { top: read.stored.topNumber, bottom: read.stored.bottomNumber } },
       });
     }
+    const source = sourceOf(channel);
+    source.handled += 1;
     state.handled += 1;
+    if (!source.lastPostAt || post.date > source.lastPostAt) source.lastPostAt = post.date;
     if (!state.lastPostAt || post.date > state.lastPostAt) state.lastPostAt = post.date;
   }
 
   /** Handle a post once, one at a time, in arrival order. */
   function handle(post, opts) {
-    if (inFlight.has(post.id)) return inFlight.get(post.id);
+    const key = `${post.channel ?? channels[0]}:${post.id}`;
+    if (inFlight.has(key)) return inFlight.get(key);
     const run = queue.then(() => process(post, opts)).catch((err) => {
       state.lastError = err.message;
       log.error({ post: post.id, err: err.message }, 'telegram post handling failed');
-    }).finally(() => inFlight.delete(post.id));
-    inFlight.set(post.id, run);
+    }).finally(() => inFlight.delete(key));
+    inFlight.set(key, run);
     queue = run;
     return run;
   }
@@ -128,19 +164,29 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
     }
   };
 
-  const postsSince = async (from) => {
+  const postsSince = async (channel, from) => {
     const out = [];
-    for await (const p of adapter.since(from)) out.push(p);
+    for await (const p of adapter.since(channel, from)) out.push(p);
     return out;
   };
 
-  /** Read again, once, what an earlier run could not store (only read while fill-in was off, or skipped by older rules). */
-  async function retryUnstored() {
-    const statuses = config.fillIn ? ['read', 'skipped'] : ['skipped'];
+  /** Read again, once, what an earlier run could not store (only read while it could not write, or skipped by older rules). */
+  async function retryUnstored(channel) {
+    const statuses = writes(channel) ? ['read', 'skipped'] : ['skipped'];
     const ids = await repos.telegramPosts.unstored({ channel, since: new Date(now().getTime() - RETRY_WINDOW_MS), statuses });
     if (!ids.length) return;
-    log.info({ posts: ids.length }, 'reading again the recent posts that were not stored');
-    await handleAll(await adapter.byIds(ids), { retry: true });
+    log.info({ posts: ids.length, source: sourceOf(channel).index }, 'reading again the recent posts that were not stored');
+    await handleAll(await adapter.byIds(channel, ids), { retry: true });
+  }
+
+  /** After a long downtime everything after the newest handled post, then the last 24 h (what no run has seen yet). */
+  async function catchUp(channel) {
+    const last = await repos.telegramPosts.lastMessageId(channel);
+    if (last !== null) await handleAll(await adapter.history(channel, { minId: last, limit: CATCH_UP_LIMIT }), { backlog: true });
+    if (!stopping) await handleAll(await postsSince(channel, new Date(now().getTime() - CATCH_UP_WINDOW_MS)), { backlog: true });
+    if (last !== null && !stopping) {
+      await retryUnstored(channel).catch((err) => log.warn({ err: err.message }, 'could not read the unstored posts again'));
+    }
   }
 
   return {
@@ -152,19 +198,21 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
       state.connected = true;
       state.lastError = null;
       adapter.onPost((p) => (stopping ? undefined : handle(p)));
-      const last = await repos.telegramPosts.lastMessageId(channel);
-      // after a long downtime everything after the newest handled post, then the last 24 h (what no run has seen yet)
-      if (last !== null) await handleAll(await adapter.history({ minId: last, limit: CATCH_UP_LIMIT }), { backlog: true });
-      if (!stopping) await handleAll(await postsSince(new Date(now().getTime() - CATCH_UP_WINDOW_MS)), { backlog: true });
-      if (last !== null && !stopping) {
-        await retryUnstored().catch((err) => log.warn({ err: err.message }, 'could not read the unstored posts again'));
+      // a channel it could not open (e.g. a group waiting for approval) is reported; the others still run
+      const active = adapter.available ? adapter.available() : channels;
+      for (const [i, name] of channels.entries()) sources[i].problem = active.includes(name) ? null : adapter.problems?.[name] ?? 'เปิดช่องไม่ได้';
+      for (const channel of active) {
+        if (stopping) return;
+        await catchUp(channel);
       }
       if (stopping) return;
       interval = timers.setInterval(() => {
-        adapter.latest(RECHECK_POSTS).then(handleAll).catch((err) => {
-          state.lastError = err.message;
-          log.warn({ err: err.message }, 'telegram re-read failed');
-        });
+        for (const channel of active) {
+          adapter.latest(channel, RECHECK_POSTS).then((posts) => handleAll(posts)).catch((err) => {
+            state.lastError = err.message;
+            log.warn({ err: err.message }, 'telegram re-read failed');
+          });
+        }
       }, config.pollIntervalSec * 1000);
     },
     async stop() {
@@ -175,6 +223,6 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
       await adapter.close();
       state.connected = false;
     },
-    state: () => ({ ...state }),
+    state: () => ({ ...state, sources: sources.map((x) => ({ ...x })) }),
   };
 }
