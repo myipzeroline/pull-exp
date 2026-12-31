@@ -7,6 +7,8 @@ import { WORKER_LEASE } from '../db/leases-repo.js';
 import { freshness } from '../lib/freshness.js';
 import { SLUG_PATTERN } from '../api/schemas.js';
 import { parseCard } from '../telegram/card.js';
+import { learnDateOffsets } from '../telegram/match.js';
+import { expectedWeekdays, overdueDraws, shiftDate } from '../lib/overdue.js';
 
 const LOGIN_PER_MIN = 10;
 const PREFIX = '/admin/api';
@@ -138,6 +140,25 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
 
   const tg = config.telegram;
   const tgConfigured = Boolean(tg.apiId && tg.apiHash && tg.channel);
+  // what each lottery should have drawn by now: learned from the last 4 weeks, re-learned hourly
+  let schedule = null;
+  const scheduleNow = async () => {
+    if (schedule && now().getTime() - schedule.at < 3_600_000) return schedule;
+    const today = todayBangkok(now());
+    const [lotteries, counts, times] = await Promise.all([
+      repos.lotteries.list(), repos.draws.weekdayCounts({ from: shiftDate(today, -28), to: today }), repos.draws.publishTimes(),
+    ]);
+    schedule = { at: now().getTime(), lotteries, weekdays: expectedWeekdays(counts), offsets: learnDateOffsets(times, lotteries) };
+    return schedule;
+  };
+  /** Draws past their time (+30 min) with no result yet, and days that look like a stock market holiday. */
+  const overdueNow = async () => {
+    const s = await scheduleNow();
+    const stored = new Set((await repos.draws.storedSince(shiftDate(todayBangkok(now()), -2))).map((r) => `${r.slug}|${r.drawDate}`));
+    const { items, holidays } = overdueDraws({ lotteries: s.lotteries, weekdays: s.weekdays, offsets: s.offsets, stored, now: now() });
+    return { items, holidays: holidays.map((h) => ({ ...h, typeName: typeName(h.type) })) };
+  };
+
   /** Whether results get stored: the worker's own mode (it may run with another .env), else this server's. */
   const fillInOf = (lease) => lease?.state?.telegram?.fillIn ?? tg.fillIn;
   /** The numbers on a skipped post's card (what OCR read), for the team to store it by hand; null when none. */
@@ -234,11 +255,12 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
   route('GET', '/overview', authed(), async () => {
     const date = todayBangkok(now());
     const dayAgo = new Date(now().getTime() - 86_400_000);
-    const [counts, draws, today, keys, recent, lease, lastResultAt, tgMismatches] = await Promise.all([
+    const [counts, draws, today, keys, recent, lease, lastResultAt, tgMismatches, overdue] = await Promise.all([
       repos.lotteries.counts(), repos.draws.count(), repos.draws.byDate(date), repos.apiKeys.list(),
       repos.draws.revisions({ page: 1, limit: 10 }), repos.leases.get(WORKER_LEASE),
       repos.draws.latestResultAt({ since: todayBangkok(dayAgo) }),
       tg.channel ? repos.telegramPosts.openMismatches({ channel: tg.channel, since: dayAgo }) : [],
+      overdueNow(),
     ]);
     const since = now().getTime() - RECENT_CORRECTION_DAYS * 86_400_000;
     const fresh = freshness({ lastResultAt, now: now() });
@@ -261,6 +283,7 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
           topNumber: m.topNumber, bottomNumber: m.bottomNumber, storedTop: m.storedTop, storedBottom: m.storedBottom,
         })),
         corrections: recent.items.filter((r) => new Date(r.at).getTime() >= since).map(revisionToJson),
+        overdue,
       },
     };
   });

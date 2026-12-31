@@ -12,7 +12,7 @@ const CARD = (title, top, bottom) => `${title}\n3ตัวบน ${top}\n2ตั
 const post = (id, text, at = '2026-12-31T10:36:00', hasPhoto = true) => ({ id, date: bkk(at), hasPhoto, text });
 
 function fakes({ fillIn = true, stored = {}, now = undefined } = {}) {
-  const calls = { forwarded: [], replies: [], fillIn: [], history: [], latest: [], audit: [], intervals: 0 };
+  const calls = { forwarded: [], replies: [], fillIn: [], history: [], latest: [], since: [], audit: [], intervals: 0 };
   const posts = new Map();
   const draws = new Map(Object.entries(stored));
   const adapter = {
@@ -20,6 +20,7 @@ function fakes({ fillIn = true, stored = {}, now = undefined } = {}) {
     onPost(h) { this.handler = h; },
     async history({ minId, limit }) { calls.history.push({ minId, limit }); return this.backlog ?? []; },
     async latest(limit) { calls.latest.push(limit); return this.recent ?? []; },
+    async *since(from) { calls.since.push(from); for (const p of this.older ?? []) yield p; },
     async download(p) { if (p.text === 'BOOM') throw new Error('download failed'); return Buffer.from(p.text); },
     async forward(p) { calls.forwarded.push(p.id); return 1000 + p.id; },
     async reply(id, text) { calls.replies.push({ id, text }); },
@@ -126,12 +127,13 @@ describe('telegram collector', () => {
     assert.equal(f.posts.get(10).status, 'inserted');
   });
 
-  test('start: the first time only the newest posts; after a restart everything after the last handled one', async () => {
-    const first = fakes();
-    first.adapter.recent = [post(12, CARD('ฮังเสิง VIP เชซ้า', '484', '80')), post(11, CARD('ฮังเสิง VIP เชซ้า', '484', '80'))];
+  test('start: the posts of the last 24 h (never the whole channel); after a restart also everything after the last handled one', async () => {
+    const first = fakes({ now: () => bkk('2026-12-31T12:00:00') });
+    first.adapter.older = [post(12, CARD('ฮังเสิง VIP เชซ้า', '484', '80')), post(11, CARD('ฮังเสิง VIP เชซ้า', '484', '80'))];
     await first.collector.start();
-    assert.deepEqual(first.calls.latest, [30]);
+    assert.deepEqual(first.calls.since.map((d) => d.toISOString()), [bkk('2026-12-30T12:00:00').toISOString()]);
     assert.deepEqual([...first.posts.keys()].sort(), [11, 12], 'oldest first, each once');
+    assert.deepEqual(first.calls.forwarded, [], 'older than 30 min: read quietly, not forwarded into the group');
     assert.ok(first.collector.state().connected);
     assert.equal(first.collector.state().lastPostAt.toISOString(), bkk('2026-12-31T10:36:00').toISOString());
     await first.collector.stop();
@@ -185,7 +187,7 @@ describe('telegram collector', () => {
 
   test('stopping while the backlog is read ends it after the current post; nothing is scheduled afterwards', async () => {
     const f = fakes();
-    f.adapter.recent = [post(1, CARD('ฮังเสิง VIP เชซ้า', '484', '80')), post(2, CARD('หุ้นฮั่งเส็ง ST เช้า', '182', '19'), '2026-12-31T11:01:00'), post(3, 'x')];
+    f.adapter.older = [post(1, CARD('ฮังเสิง VIP เชซ้า', '484', '80')), post(2, CARD('หุ้นฮั่งเส็ง ST เช้า', '182', '19'), '2026-12-31T11:01:00'), post(3, 'x')];
     const download = f.adapter.download.bind(f.adapter);
     let stopped;
     f.adapter.download = async (p) => { if (p.id === 1) stopped = f.collector.stop(); return download(p); };
@@ -202,4 +204,15 @@ describe('telegram collector', () => {
     assert.equal(f.posts.get(9).status, 'pending');
     assert.match(f.calls.replies[0].text, /^\[รอผล\]/);
   });
+
+  test('a restart reads the posts of the last 24 h an earlier run never saw (a fresh one is still forwarded)', async () => {
+    const f = fakes({ now: () => bkk('2026-12-31T12:00:00') });
+    await f.collector.handle(post(20, CARD('ฮังเสิง VIP เชซ้า', '484', '80')));
+    f.calls.forwarded.length = 0;
+    f.adapter.older = [post(22, CARD('หุ้นฮั่งเส็ง ST เช้า', '182', '19'), '2026-12-31T11:50:00'), post(20, 'already handled'), post(15, CARD('หุ้นฮั่งเส็ง ST เช้า', '182', '19'), '2026-12-31T11:01:00')];
+    await f.collector.start();
+    assert.equal(f.posts.get(15).status, 'inserted', 'missed by the first start: read now');
+    assert.deepEqual(f.calls.forwarded, [22], 'only the fresh one goes into the group');
+  });
 });
+

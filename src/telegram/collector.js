@@ -3,7 +3,8 @@ import { cleanTitle, parseCard } from './card.js';
 import { compare, learnDateOffsets, matchLottery, toDraw } from './match.js';
 
 const CONTEXT_TTL_MS = 3_600_000; // lotteries, number shapes and date labelling are re-read hourly
-const FIRST_START_POSTS = 30; // never imported before: only the newest posts, not the channel's whole history
+const CATCH_UP_WINDOW_MS = 24 * 3_600_000; // every start reads the posts of the last 24 h it never saw (not the whole channel)
+const QUIET_AFTER_MS = 30 * 60_000; // backlog posts older than this are read without forwarding them into the group
 const CATCH_UP_LIMIT = 500;
 const RECHECK_POSTS = 20;
 // after a restart, posts of the last 24 h that were not stored are read once more (an update may read them now)
@@ -15,7 +16,7 @@ const pair = (top, bottom) => `${top} · ล่าง ${bottom}`;
 
 /**
  * @param {object} deps
- * @param {{ resolve, onPost, history, latest, byIds, download, forward, reply, close }} deps.adapter Telegram (see gram.js)
+ * @param {{ resolve, onPost, history, latest, since, byIds, download, forward, reply, close }} deps.adapter Telegram (see gram.js)
  * @param {{ read(buffer): Promise<{ text: string }> }} deps.reader OCR
  */
 export function createTelegramCollector({ adapter, reader, repos, log, config, timers = globalThis, now = () => new Date() }) {
@@ -63,14 +64,18 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
     }
   }
 
-  /** `retry`: a post handled before without storing it; it is in the group already, so it is only read again. */
-  async function process(post, { retry = false } = {}) {
+  /**
+   * `retry`: a post handled before without storing it; it is in the group already, so it is only read again.
+   * `backlog`: read at start; one older than 30 min is read quietly (no forward, no reply) — the group gets fresh ones.
+   */
+  async function process(post, { retry = false, backlog = false } = {}) {
     if (!retry && await repos.telegramPosts.has(channel, post.id)) return;
+    const quiet = retry || (backlog && now().getTime() - post.date.getTime() > QUIET_AFTER_MS);
     const base = { channel, messageId: post.id, postedAt: post.date };
     let forwardedId = null;
     let read;
     try {
-      if (post.hasPhoto && !retry) forwardedId = await adapter.forward(post).catch((err) => { log.warn({ err: err.message }, 'could not forward a post to the group'); return null; });
+      if (post.hasPhoto && !quiet) forwardedId = await adapter.forward(post).catch((err) => { log.warn({ err: err.message }, 'could not forward a post to the group'); return null; });
       read = await readPost(post);
     } catch (err) {
       read = { outcome: 'skipped', reason: `ผิดพลาด: ${err.message}` };
@@ -123,6 +128,12 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
     }
   };
 
+  const postsSince = async (from) => {
+    const out = [];
+    for await (const p of adapter.since(from)) out.push(p);
+    return out;
+  };
+
   /** Read again, once, what an earlier run could not store (only read while fill-in was off, or skipped by older rules). */
   async function retryUnstored() {
     const statuses = config.fillIn ? ['read', 'skipped'] : ['skipped'];
@@ -142,7 +153,9 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
       state.lastError = null;
       adapter.onPost((p) => (stopping ? undefined : handle(p)));
       const last = await repos.telegramPosts.lastMessageId(channel);
-      await handleAll(last === null ? await adapter.latest(FIRST_START_POSTS) : await adapter.history({ minId: last, limit: CATCH_UP_LIMIT }));
+      // after a long downtime everything after the newest handled post, then the last 24 h (what no run has seen yet)
+      if (last !== null) await handleAll(await adapter.history({ minId: last, limit: CATCH_UP_LIMIT }), { backlog: true });
+      if (!stopping) await handleAll(await postsSince(new Date(now().getTime() - CATCH_UP_WINDOW_MS)), { backlog: true });
       if (last !== null && !stopping) {
         await retryUnstored().catch((err) => log.warn({ err: err.message }, 'could not read the unstored posts again'));
       }

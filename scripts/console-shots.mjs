@@ -145,7 +145,13 @@ async function demoMode(page) {
         const health = { status: 'ok', lastResultAt: ago(3), lastResultAgeSec: 180 };
         const worker = { holder: 'server-01:4123:a1b2c3', active: true, expiresAt: ago(-3), updatedAt: ago(0.5) };
         const telegram = { configured: true, fillIn: true, state: { configured: true, connected: true, fillIn: true, lastPostAt: ago(1), lastError: null, handled: 41 } };
-        return req.respond(json({ ...r, data: { ...r.data, corrections: demoRevisions, today, telegramMismatches, health, worker, telegram } }));
+        const late = (slug, name, flag, drawTime, min) => ({ slug, name, type: 'laos', flag, drawTime, drawDate: r.data.date, dueAt: ago(min), lateMin: min });
+        const overdue = {
+          items: [late('laotv', 'ลาวทีวี', 'laos', '10:30', 47), late('macaulottovip', 'มาเก๊า VIP', 'china', '15:30', 35),
+            ...['ลาวสามัคคี', 'ลาว VIP', 'ลาวสตาร์ VIP', 'ลาวกาชาด', 'ลาวไอยรา', 'ประชาชนลาว'].map((n, i) => late(`demo-${i}`, n, 'laos', '21:30', 120 + i * 15))],
+          holidays: [{ type: 'stock', typeName: 'หวยหุ้นปกติ', day: r.data.date, count: 11, due: 13, names: ['นิคเคอิเช้า', 'นิคเคอิบ่าย', 'เกาหลี', 'ไทยเย็น'] }],
+        };
+        return req.respond(json({ ...r, data: { ...r.data, corrections: demoRevisions, today, telegramMismatches, health, worker, telegram, overdue } }));
       }
       if (path === '/admin/api/corrections') return req.respond(json({ ok: true, data: demoRevisions, meta: { page: 1, limit: 50, total: 3, totalPages: 1 } }));
       if (path === '/admin/api/lotteries/goverment/results') {

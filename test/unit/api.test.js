@@ -402,6 +402,14 @@ describe('failures and health', () => {
     assert.equal(pings, 1);
   });
 
+  test('the docs carry the product name, zeroLotto', async () => {
+    const { app } = await makeApp();
+    assert.equal((await get(app, '/openapi.json')).json().info.title, 'zeroLotto');
+    assert.equal((await get(app, '/')).json().data.name, 'zeroLotto');
+    const page = await get(app, '/docs');
+    assert.match(page.body, /<title>เอกสาร API · zeroLotto<\/title>/);
+  });
+
   test('the OpenAPI document lists the public endpoints', async () => {
     const { app } = await makeApp();
     const res = await get(app, '/openapi.json');

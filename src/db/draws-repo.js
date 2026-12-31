@@ -279,6 +279,22 @@ export function createDrawsRepo(db) {
       return rows;
     },
 
+    /** Results per lottery and weekday (0 = Sunday) for draw dates in [from, to). */
+    async weekdayCounts({ from, to }) {
+      const [rows] = await db.query(
+        `SELECT lottery_slug AS slug, DAYOFWEEK(draw_date) - 1 AS dow, COUNT(*) AS n FROM draws
+         WHERE draw_date >= ? AND draw_date < ? GROUP BY lottery_slug, dow`,
+        [from, to],
+      );
+      return rows.map((r) => ({ slug: r.slug, dow: Number(r.dow), n: Number(r.n) }));
+    },
+
+    /** Which draws are stored from `date` on: [{ slug, drawDate }]. */
+    async storedSince(date) {
+      const [rows] = await db.query('SELECT lottery_slug AS slug, draw_date AS drawDate FROM draws WHERE draw_date >= ?', [date]);
+      return rows;
+    },
+
     /** When each lottery's newest draw was first stored (Map slug → Date): "has this draw's result arrived yet". */
     async latestArrivals() {
       const [rows] = await db.query(

@@ -329,6 +329,30 @@ describe('console API: receiver status', { skip: skipIfNoDb }, () => {
     });
   });
 
+  test('overview: a lottery past its draw time with no result is listed as overdue', async () => {
+    await withRollback(pool, async (conn) => {
+      const now = () => new Date('2026-12-31T21:15:00+07:00'); // a Thursday
+      const config = loadConfig({ ...process.env, CONSOLE_SECRET: SECRET, LOG_LEVEL: 'silent', REQUIRE_ADMIN_2FA: 'false' });
+      const repos = createRepos(conn);
+      const auth = createAuth({ db: conn, vault: createVault(SECRET), audit: repos.audit, settings: config.console });
+      const app = await buildApp({ config, repos, auth, logger: false, now });
+      await readyUser(auth);
+      const lot = (slug, drawTime) => ({ slug, sourceId: null, code: null, nameTh: `ทดสอบ ${slug}`, type: 'zztest', flag: null, drawTime, sourceUrl: null, isActive: true, sortOrder: 900 });
+      await repos.lotteries.upsertMany([lot('zz-test-od1', '20:30'), lot('zz-test-od2', '20:30')]);
+      for (const d of ['2026-12-03', '2026-12-10', '2026-12-17', '2026-12-24']) {
+        for (const slug of ['zz-test-od1', 'zz-test-od2']) await repos.draws.fillIn({ slug, drawDate: d, drawTime: '20:30', topNumber: '484', bottomNumber: '80' });
+      }
+      await repos.draws.fillIn({ slug: 'zz-test-od2', drawDate: '2026-12-31', drawTime: '20:30', topNumber: '111', bottomNumber: '22' });
+      const c = client(app);
+      await c.login('zz-admin@example.com', PASSWORD);
+      const ov = (await c.req('GET', '/overview')).json().data;
+      const mine = ov.overdue.items.filter((i) => i.slug.startsWith('zz-test-od'));
+      assert.deepEqual(mine.map((i) => [i.slug, i.drawDate, i.drawTime, i.lateMin]), [['zz-test-od1', '2026-12-31', '20:30', 45]]);
+      assert.ok(Array.isArray(ov.overdue.holidays));
+      await app.close();
+    });
+  });
+
   test('overview: freshness comes from arriving results, fill-ins carry their origin, open mismatches are listed', async () => {
     await withRollback(pool, async (conn) => {
       const { app, auth, repos } = await consoleApp(conn, { TG_API_ID: '1', TG_API_HASH: 'x', TG_SOURCE_CHANNEL: 'zz_channel' });

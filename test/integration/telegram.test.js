@@ -38,6 +38,22 @@ describe('telegram storage', { skip: skipIfNoDb }, () => {
     });
   });
 
+  test('weekdayCounts and storedSince: how often each weekday had a result, and which draws exist', async () => {
+    await withRollback(pool, async (conn) => {
+      const { lotteries, draws } = createRepos(conn);
+      await lotteries.upsertMany([lottery('zz-test-wk')]);
+      // Thursdays 3, 10, 17 Dec and a Friday 18 Dec
+      for (const d of ['2026-12-03', '2026-12-10', '2026-12-17', '2026-12-18']) {
+        await draws.fillIn({ slug: 'zz-test-wk', drawDate: d, drawTime: '16:00', topNumber: '484', bottomNumber: '80' });
+      }
+      const counts = (await draws.weekdayCounts({ from: '2026-12-03', to: '2026-12-31' })).filter((r) => r.slug === 'zz-test-wk');
+      assert.deepEqual(counts.map((r) => [r.dow, r.n]).sort(), [[4, 3], [5, 1]], '0 = Sunday');
+      assert.deepEqual((await draws.weekdayCounts({ from: '2026-12-04', to: '2026-12-17' })).filter((r) => r.slug === 'zz-test-wk').map((r) => r.n), [1], 'from inclusive, to exclusive');
+      const keys = (await draws.storedSince('2026-12-17')).filter((r) => r.slug === 'zz-test-wk').map((r) => r.drawDate).sort();
+      assert.deepEqual(keys, ['2026-12-17', '2026-12-18']);
+    });
+  });
+
   test('unstored: posts since a time that were only read or skipped, oldest first', async () => {
     await withRollback(pool, async (conn) => {
       const { telegramPosts } = createRepos(conn);

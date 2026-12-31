@@ -374,4 +374,6 @@ dialog.modal::backdrop{background:oklch(0.23 0.012 293 / .4)}
 .mismatches>li{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding-top:10px;border-top:1px solid color-mix(in oklab,var(--err) 18%,transparent)}
 .mismatches>li>a{display:inline-flex;align-items:center;gap:8px;font-weight:600;color:inherit}
 .mismatch-vals{display:inline-flex;flex-wrap:wrap;gap:4px 14px;color:var(--ink)}
+.callout details.more>summary{cursor:pointer;font-weight:600;padding-top:10px}
+.callout details.more>.mismatches{margin-top:8px}
 .row.fields>.field{flex:1 1 160px}

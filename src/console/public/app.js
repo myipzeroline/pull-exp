@@ -543,6 +543,7 @@ function overviewPage(ctx) {
           fact('ผลในระบบ', `${int(data.counts.draws)} งวด`),
           fact('API key ที่ใช้งาน', int(data.counts.keysActive)),
           fact('เรียก API แล้ว', `${int(data.counts.requests)} ครั้ง`)),
+        overdueCallout(data.overdue),
         data.telegramMismatches?.length ? mismatchCallout(data.telegramMismatches) : null));
       correctionsSlot.replaceChildren(...nodes(data.corrections.length ? section({
         title: 'ผลที่ถูกแก้ไขล่าสุด', sub: '7 วันที่ผ่านมา', aside: h('a', { href: '#/corrections' }, 'ดูทั้งหมด'),
@@ -761,6 +762,30 @@ async function lotteryPage(ctx) {
 }
 
 // ---------- corrections ----------
+
+/** "45 นาที" / "3 ชม. 20 นาที". */
+const lateText = (min) => (min < 60 ? `${int(min)} นาที` : `${int(Math.floor(min / 60))} ชม.${min % 60 ? ` ${int(min % 60)} นาที` : ''}`);
+let overdueOpen = false; // the longer list stays open across the 30-second refreshes
+
+/** Draws past their time (+30 min, last 24 h) with no result yet, and days that look like a stock market holiday. */
+function overdueCallout(overdue) {
+  const items = overdue?.items ?? [];
+  const holidays = (overdue?.holidays ?? []).map((d) => h('span', { class: 'small',
+    text: `${d.typeName} ${int(d.count)} จาก ${int(d.due)} หวยไม่มีผลวันที่ ${dateTh(d.day)} น่าจะเป็นวันหยุดตลาด (${d.names.join(', ')})` }));
+  if (!items.length) return holidays.length ? h('div', { class: 'callout' }, h('strong', { text: 'อาจเป็นวันหยุดตลาด' }), holidays) : null;
+  const row = (i) => h('li', null,
+    h('a', { href: `#/lotteries/${encodeURIComponent(i.slug)}` }, flagImg(i.flag), h('span', { text: `${i.name} · ${dateTh(i.drawDate)}` })),
+    h('span', { class: 'mismatch-vals', text: `ออกผล ${i.drawTime} น. · เลยมา ${lateText(i.lateMin)}` }));
+  const SHOWN = 6;
+  const rest = items.slice(SHOWN);
+  return h('div', { class: 'callout warn' },
+    h('strong', { text: `ถึงเวลาแล้วแต่ยังไม่มีผล ${int(items.length)} งวด` }),
+    h('span', { text: 'ดูโพสต์ที่ข้ามในหน้า "รับผล" ก่อน ถ้าไม่มี ให้ตรวจกับผลทางการแล้วกด "เพิ่ม/แก้ผลงวดอื่น" ที่หน้าหวยนั้น' }),
+    h('ul', { class: 'mismatches' }, items.slice(0, SHOWN).map(row)),
+    rest.length ? h('details', { class: 'more', open: overdueOpen, on: { toggle: (e) => { overdueOpen = e.currentTarget.open; } } },
+      h('summary', { text: `แสดงอีก ${int(rest.length)} งวด` }), h('ul', { class: 'mismatches' }, rest.map(row))) : null,
+    holidays);
+}
 
 /** A result image read differently from what we store (24 h, still open): someone should check which one is right. */
 function mismatchCallout(items) {

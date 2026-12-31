@@ -101,7 +101,7 @@ export async function buildApp({ config, repos, logger = true, now = () => new D
     openapi: {
       openapi: '3.0.3',
       info: {
-        title: 'lt-api — Lottery Results API',
+        title: 'zeroLotto',
         version,
         description:
           'ผลหวยทุกประเภท (รัฐบาล, หุ้น, ลาว, ฮานอย และอื่นๆ) ผลใหม่เข้าระบบภายใน 1–2 นาทีหลังหวยแต่ละตัวออกผล\n\n' +
@@ -122,7 +122,7 @@ export async function buildApp({ config, repos, logger = true, now = () => new D
       security: config.api.requireApiKey ? [{ ApiKeyHeader: [] }, { ApiKeyQuery: [] }] : [],
     },
   });
-  await app.register(swaggerUi, { routePrefix: '/docs' });
+  await app.register(swaggerUi, { routePrefix: '/docs', theme: { title: 'เอกสาร API · zeroLotto' } });
 
   // --- routes ---------------------------------------------------------------
   const startedAt = now();
@@ -140,7 +140,7 @@ export async function buildApp({ config, repos, logger = true, now = () => new D
   app.get('/openapi.json', { schema: { hide: true } }, async () => app.swagger());
   app.get('/', { schema: { hide: true } }, async () => ({
     ok: true,
-    data: { name: 'lt-api', version, docs: '/docs', openapi: '/openapi.json', health: '/v1/health' },
+    data: { name: 'zeroLotto', version, docs: '/docs', openapi: '/openapi.json', health: '/v1/health' },
   }));
 
   return app;
