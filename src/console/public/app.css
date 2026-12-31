@@ -359,6 +359,7 @@ dialog.modal::backdrop{background:oklch(0.23 0.012 293 / .4)}
 @media (min-width:641px){.only-narrow{display:none!important}}
 .revs.pad{padding:4px 18px 16px}
 .post-head{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
+.btn.assign{justify-self:start;margin-top:6px}
 /* phones: badges under the date, one expander per row instead of an actions column */
 .table .show-sm{display:none}
 @media (max-width:640px){

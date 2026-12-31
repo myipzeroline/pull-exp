@@ -46,7 +46,7 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
     if (m.reason) return { outcome: 'skipped', reason: m.reason, title: card.title, ocrText };
     const lottery = c.lotteries.find((l) => l.slug === m.slug);
     const r = toDraw(card, lottery, c.shapes.get(m.slug), c.offsets.get(m.slug) ?? 0, m.drawAt);
-    if (r.reason) return { outcome: 'skipped', reason: r.reason, title: card.title, slug: m.slug, name: m.name, ocrText };
+    if (r.reason) return { outcome: r.pending ? 'pending' : 'skipped', reason: r.reason, title: card.title, slug: m.slug, name: m.name, ocrText };
     const stored = await repos.draws.get(r.draw.slug, r.draw.drawDate);
     return { outcome: compare(r.draw, stored), title: card.title, slug: m.slug, name: m.name, draw: r.draw, stored };
   }
@@ -58,6 +58,7 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
       case 'read': return `[อ่านได้ ยังไม่บันทึก] ${what} (เปิดบันทึกด้วย TG_FILL_IN=true)`;
       case 'confirmed': return `[ตรงกับที่มี] ${what}`;
       case 'mismatch': return `[ไม่ตรง] ${what} แต่ในระบบเป็น ${pair(read.stored.topNumber, read.stored.bottomNumber)} (ไม่ได้แก้ของเดิม)`;
+      case 'pending': return `[รอผล] ${read.name}: ${read.reason}`;
       default: return `[ข้าม] ${read.name ? `${read.name}: ` : ''}${read.reason}${!read.name && read.title ? ` (อ่านชื่อได้ "${read.title}")` : ''}`;
     }
   }

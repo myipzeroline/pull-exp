@@ -69,7 +69,8 @@ test('toDraw: shape-checked numbers and the labelled draw date', () => {
   assert.match(toDraw({ fields: { top3: '48', bottom2: '80' } }, lot, { topLen: 3, bottomLen: 2 }, 0, drawAt).reason, /หลัก/);
   const three = toDraw({ fields: { top3: '214', bottom2: '07' } }, lot, { topLen: 5, bottomLen: 2 }, 0, drawAt);
   assert.deepEqual([three.draw.topNumber, three.draw.bottomNumber], ['214', '07'], 'a card with only 3 ตัวบน fills a 5-digit lottery with those 3');
-  assert.match(toDraw({ fields: { bottom2: '15' }, pending: true }, lot, { topLen: 3, bottomLen: 2 }, 0, drawAt).reason, /รอผล/);
+  const waiting = toDraw({ fields: { bottom2: '15' }, pending: true }, lot, { topLen: 3, bottomLen: 2 }, 0, drawAt);
+  assert.deepEqual([waiting.pending, /รอผล/.test(waiting.reason)], [true, true]);
   assert.match(toDraw({ fields: { full: '07214', top3: '215', bottom2: '07' } }, lot, { topLen: 5, bottomLen: 2 }, 0, drawAt).reason, /ไม่ตรงกัน/, 'full and top3 must agree');
   assert.match(toDraw({ fields: { top3: '484' } }, lot, { topLen: 3, bottomLen: 2 }, 0, drawAt).reason, /2 ตัวล่าง/);
   assert.equal(toDraw({ fields: { first: '605203', last2: '01' } }, lot, { topLen: 6, bottomLen: 2 }, 0, drawAt).draw.topNumber, '605203');

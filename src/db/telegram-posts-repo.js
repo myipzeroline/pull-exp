@@ -1,6 +1,6 @@
 const COLUMNS = `channel, message_id AS messageId, posted_at AS postedAt, status, reason, title, lottery_slug AS lotterySlug,
   draw_date AS drawDate, top_number AS topNumber, bottom_number AS bottomNumber, stored_top AS storedTop, stored_bottom AS storedBottom`;
-const STATUSES = ['inserted', 'confirmed', 'read', 'mismatch', 'skipped'];
+const STATUSES = ['inserted', 'confirmed', 'read', 'mismatch', 'pending', 'skipped'];
 
 /** Telegram result posts and what was done with each (one row per channel message). */
 export function createTelegramPostsRepo(db) {
@@ -16,6 +16,20 @@ export function createTelegramPostsRepo(db) {
            lottery_slug = VALUES(lottery_slug), draw_date = VALUES(draw_date), top_number = VALUES(top_number), bottom_number = VALUES(bottom_number),
            stored_top = VALUES(stored_top), stored_bottom = VALUES(stored_bottom), ocr_text = VALUES(ocr_text)`,
         v,
+      );
+    },
+
+    async get(channel, messageId) {
+      const [rows] = await db.query(`SELECT ${COLUMNS} FROM telegram_posts WHERE channel = ? AND message_id = ?`, [channel, messageId]);
+      return rows[0] ? { ...rows[0], messageId: Number(rows[0].messageId) } : null;
+    },
+
+    /** The team stored this post's result by hand (they picked the lottery). */
+    async assign({ channel, messageId, slug, drawDate, top, bottom, reason }) {
+      await db.query(
+        `UPDATE telegram_posts SET status = 'inserted', lottery_slug = ?, draw_date = ?, top_number = ?, bottom_number = ?, reason = ?,
+           stored_top = NULL, stored_bottom = NULL WHERE channel = ? AND message_id = ?`,
+        [slug, drawDate, top, bottom, reason, channel, messageId],
       );
     },
 
@@ -41,7 +55,7 @@ export function createTelegramPostsRepo(db) {
     /** Newest posts first, with the matched lottery's name. */
     async recent({ channel, limit = 20 }) {
       const [rows] = await db.query(
-        `SELECT ${COLUMNS.replace(/(^|, |\n\s*)(?=[a-z_]+( AS |,|$))/g, '$1t.')}, l.name_th AS name
+        `SELECT ${COLUMNS.replace(/(^|, |\n\s*)(?=[a-z_]+( AS |,|$))/g, '$1t.')}, l.name_th AS name, t.ocr_text AS ocrText
          FROM telegram_posts t LEFT JOIN lotteries l ON l.slug = t.lottery_slug
          WHERE t.channel = ? ORDER BY t.message_id DESC LIMIT ?`,
         [channel, limit],

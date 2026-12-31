@@ -168,13 +168,14 @@ async function demoMode(page) {
         const telegram = {
           configured: true, fillIn: true,
           state: { configured: true, connected: true, fillIn: true, lastPostAt: ago(1), lastError: null, handled: 41 },
-          today: { inserted: 34, confirmed: 3, read: 0, mismatch: 1, skipped: 3, total: 41, lastPostAt: ago(1) },
+          today: { inserted: 34, confirmed: 3, read: 0, mismatch: 1, pending: 3, skipped: 1, total: 42, lastPostAt: ago(1) },
           recent: [
             { postedAt: ago(1), status: 'inserted', name: 'ฮั่งเส็ง VIP เช้า', drawDate: '2026-12-31', topNumber: '484', bottomNumber: '80' },
             { postedAt: ago(2), status: 'inserted', name: 'ลาวประตูชัย', drawDate: '2026-12-31', topNumber: '421', bottomNumber: '72' },
             { postedAt: ago(9), status: 'confirmed', name: 'ฮั่งเส็งพิเศษ เช้า', drawDate: '2026-12-31', topNumber: '337', bottomNumber: '55' },
             { postedAt: ago(26), status: 'mismatch', name: 'หุ้นฮั่งเส็ง ST เช้า', drawDate: '2026-12-31', topNumber: '182', bottomNumber: '19', storedTop: '132', storedBottom: '19' },
-            { postedAt: ago(40), status: 'skipped', name: null, reason: 'ชื่อหวยไม่ชัด (อ่านได้ "ฮ่ังเส็ง V เช้า")' },
+            { messageId: 5002, postedAt: ago(33), status: 'pending', name: 'ฮานอย HD', reason: 'ยังไม่ออกผล (การ์ดขึ้น "รอผล")' },
+            { messageId: 5001, postedAt: ago(40), status: 'skipped', name: null, title: 'AY VIP', reason: 'ชื่อหวยไม่ชัด (อ่านได้ "AY VIP")', read: { top: '239', bottom: '47' } },
           ],
         };
         return req.respond(json({ ...r, data: { health: { status: 'ok', lastResultAt: ago(1), lastResultAgeSec: 60 }, worker, telegram } }));
@@ -295,7 +296,16 @@ try {
     await demo.click('dialog.modal[open] button[type=submit]');
     await demo.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('บันทึกผลแล้ว')), { timeout: 10000 });
     await settle(demo);
-    console.log('  ✓ demo: corrections, a differing reading, corrected rows, history, the override dialog, a busy receiver');
+    // receiver: store a skipped post by picking its lottery (the dialog only; nothing is sent)
+    await demo.evaluate(() => { location.hash = '#/receiver'; });
+    await demo.waitForSelector('button.assign');
+    await settle(demo);
+    await demo.evaluate(() => [...document.querySelectorAll('button.assign')].find((b) => b.offsetParent !== null).click());
+    await demo.waitForSelector('dialog.modal[open] select[name=slug]');
+    await settle(demo);
+    await shot(demo, `${vp}-demo-assign`);
+    await demo.keyboard.press('Escape');
+    console.log('  ✓ demo: corrections, a differing reading, corrected rows, history, the override and assign dialogs, a busy receiver');
     await demo.close();
 
     if (vp === 'desktop') {

@@ -58,6 +58,8 @@ export const clockTh = (iso) => (iso ? fmt.clock.format(new Date(iso)) : '–');
 export const int = (n) => fmt.int.format(Number(n ?? 0));
 /** Today in Bangkok as YYYY-MM-DD. */
 export const todayKey = () => fmt.key.format(new Date());
+/** The Bangkok date of a moment, as YYYY-MM-DD. */
+export const dayKey = (iso) => fmt.key.format(new Date(iso));
 export function shiftDay(ymd, days) {
   const d = dayStart(ymd);
   d.setUTCDate(d.getUTCDate() + days);

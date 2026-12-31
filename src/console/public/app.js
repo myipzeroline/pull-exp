@@ -2,8 +2,8 @@
 // the UI only hides what a user cannot do.
 import {
   $root, h, nodes, api, session, toast, fail, busy, copy, icon, modal, confirmDialog, revealDialog, secretBox, onSubmit, field,
-  input, formMsg, pageFrame, section, skeleton, empty, errorBox, fill, dropdown, badge, dateTh, dateLongTh, dateTimeTh, timeTh, int,
-  ago, todayKey, shiftDay, safeHref,
+  input, formMsg, pageFrame, section, skeleton, empty, errorBox, fill, dropdown, badge, dateTh, dateLongTh, dateTimeTh, clockTh, timeTh, int,
+  ago, todayKey, dayKey, shiftDay, safeHref,
 } from './ui.js';
 import { flagFile, flagName } from './flags.js';
 
@@ -463,7 +463,7 @@ const digits = (name, label, maxlength, value = '') => {
   el.addEventListener('input', () => { el.value = el.value.replace(/\D/g, '').slice(0, maxlength); });
   return field(label, el);
 };
-const reasonField = () => field('เหตุผล (จำเป็น)', h('textarea', { class: 'inp prose', name: 'reason', rows: 2, maxlength: 500, required: true, placeholder: 'เช่น ตรวจกับประกาศทางการแล้ว เลขที่อ่านจากรูปผิด' }),
+const reasonField = (placeholder = 'เช่น ตรวจกับประกาศทางการแล้ว เลขที่อ่านจากรูปผิด') => field('เหตุผล (จำเป็น)', h('textarea', { class: 'inp prose', name: 'reason', rows: 2, maxlength: 500, required: true, placeholder }),
   'บันทึกไว้ในประวัติการแก้ไขและบันทึกการเปลี่ยนแปลง');
 
 /** Admin: set the right numbers for one draw (also adds a draw that never came in). */
@@ -920,8 +920,58 @@ function keysPage(ctx) {
 // ---------- receiver ----------
 
 const TG_STATUS = {
-  inserted: ['ok', 'บันทึกแล้ว'], confirmed: ['ok', 'ตรงกับที่มี'], read: ['info', 'อ่านได้'], mismatch: ['err', 'ไม่ตรง'], skipped: ['idle', 'ข้าม'],
+  inserted: ['ok', 'บันทึกแล้ว'], confirmed: ['ok', 'ตรงกับที่มี'], read: ['info', 'อ่านได้'], mismatch: ['err', 'ไม่ตรง'],
+  pending: ['wait', 'รอผล'], skipped: ['idle', 'ข้าม'],
 };
+
+/** Bangkok minutes since midnight of a moment, and of a "HH:MM" draw time. */
+const minuteOf = (iso) => Math.floor(Date.parse(iso) / 60000 + 7 * 60) % 1440;
+const drawMinute = (hhmm) => (hhmm ? Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5)) : null);
+
+/** Admin: a skipped post (its name was not readable): pick the lottery, check the numbers read, store the result. */
+async function assignDialog(post, onDone) {
+  const lotteries = (await api('/lotteries')).data;
+  const date = dayKey(post.postedAt);
+  const at = minuteOf(post.postedAt);
+  const gap = (l) => {
+    const m = drawMinute(l.drawTime);
+    return m === null ? 9999 : Math.min(Math.abs(m - at), 1440 - Math.abs(m - at));
+  };
+  const stored = (l) => l.lastDrawDate === date;
+  const words = (post.title ?? '').toLowerCase().split(/\s+/).filter((w) => w.length >= 2);
+  const hits = (l) => words.filter((w) => l.name.toLowerCase().includes(w)).length;
+  // nearest draw time first; the likeliest one still without a result is picked (the admin checks it against the card)
+  const sorted = [...lotteries].sort((a, b) => gap(a) - gap(b) || a.name.localeCompare(b.name, 'th'));
+  const guess = sorted.filter((l) => gap(l) <= 30 && !stored(l)).sort((a, b) => hits(b) - hits(a) || gap(a) - gap(b))[0] ?? null;
+  const picker = h('select', { class: 'inp', name: 'slug', required: true },
+    h('option', { value: '', text: 'เลือกหวย', selected: !guess }),
+    sorted.map((l) => h('option', { value: l.slug, selected: l === guess, text: `${l.name} · ${l.drawTime ? `${l.drawTime} น.` : '–'}${stored(l) ? ' · มีผลแล้ว' : ''}` })));
+  const dateInput = input({ name: 'date', type: 'date', required: true, value: date, max: todayKey() });
+  const form = h('form', { class: 'form', novalidate: true },
+    h('p', { class: 'note' }, `โพสต์ ${clockTh(post.postedAt)} น. · อ่านชื่อได้ `, h('strong', { text: post.title ? `"${post.title}"` : 'ไม่ได้' }),
+      ' ตรวจกับรูปในกลุ่มรับผลก่อนบันทึก'),
+    field('หวย', picker, 'เรียงตามเวลาออกผลที่ใกล้เวลาโพสต์ที่สุด'),
+    field('งวดวันที่', dateInput),
+    h('div', { class: 'row fields' }, digits('top', 'ผลรางวัล', 16, post.read?.top ?? ''), digits('bottom', '2 ตัวล่าง', 8, post.read?.bottom ?? '')),
+    reasonField('เช่น ตรวจกับรูปในกลุ่มรับผลแล้ว ชื่อหวยอ่านไม่ออก'),
+    formMsg(),
+    h('div', { class: 'modal-foot' },
+      h('button', { class: 'btn', type: 'button', on: { click: () => m.close() } }, 'ยกเลิก'),
+      h('button', { class: 'btn primary', type: 'submit' }, icon('edit'), 'บันทึกผล')));
+  const m = modal({ title: 'บันทึกผลจากโพสต์ที่ข้าม', content: form });
+  onSubmit(form, async (fd) => {
+    const body = { slug: String(fd.get('slug')), date: String(fd.get('date')), top: String(fd.get('top')), bottom: String(fd.get('bottom')), reason: String(fd.get('reason')).trim() };
+    if (!body.slug) throw new Error('เลือกหวย');
+    if (!isYmd(body.date)) throw new Error('เลือกงวดวันที่');
+    if (!body.top || !body.bottom) throw new Error('ใส่ผลรางวัลและ 2 ตัวล่าง');
+    if (body.reason.length < 3) throw new Error('ใส่เหตุผลอย่างน้อย 3 ตัวอักษร');
+    await api(`/receiver/posts/${post.messageId}/assign`, { method: 'POST', body });
+    m.close();
+    toast('บันทึกผลแล้ว API แสดงผลใหม่ภายใน 1 นาที');
+    await onDone?.();
+  });
+  picker.focus();
+}
 
 /** Setup steps, done once on the server, until Telegram is configured. */
 function setupSection(t) {
@@ -937,11 +987,18 @@ function setupSection(t) {
     t?.state?.problem ? h('p', { class: 'muted small', text: t.state.problem }) : null);
 }
 
+/** Admin, on a skipped post: store its result by picking the lottery. */
+const assignButton = (r) => (isAdmin() && r.status === 'skipped'
+  ? h('button', { class: 'btn sm assign', type: 'button', on: { click: () => assignDialog(r, () => route()).catch((err) => { if (!err.handled) toast(err.message, { error: true }); }) } },
+    icon('edit'), 'เลือกหวยแล้วบันทึก')
+  : null);
+
 /** Which machine reads Telegram, the connection, today's outcomes and the latest posts. */
 function receiverSections(worker, t) {
   const st = t.state ?? {};
   const today = t.today ?? {};
-  const counts = [['บันทึกแล้ว', today.inserted], ['ตรงกับที่มี', today.confirmed], ['อ่านได้ (ยังไม่บันทึก)', today.read], ['ไม่ตรง', today.mismatch], ['ข้าม', today.skipped]]
+  const counts = [['บันทึกแล้ว', today.inserted], ['ตรงกับที่มี', today.confirmed], ['อ่านได้ (ยังไม่บันทึก)', today.read], ['ไม่ตรง', today.mismatch],
+    ['รอผล', today.pending], ['ข้าม', today.skipped]]
     .filter(([, n]) => n).map(([label, n]) => `${label} ${int(n)}`).join(' · ') || 'ยังไม่มีโพสต์วันนี้';
   const live = worker?.active && st.connected;
   return [
@@ -965,7 +1022,8 @@ function receiverSections(worker, t) {
         return h('li', null,
           h('span', { class: 'post-head' }, h('strong', { text: r.name ?? 'ไม่ทราบชื่อหวย' }), badge(kind, label)),
           r.topNumber ? h('strong', { class: 'num', text: pairText(r.topNumber, r.bottomNumber) }) : null,
-          h('span', { class: 't-sub', text: notes }));
+          h('span', { class: 't-sub', text: notes }),
+          assignButton(r));
       })),
       h('div', { class: 'table-wrap only-wide' }, h('table', { class: 'table' },
       h('thead', null, h('tr', null, ['เวลา', 'หวย', 'ผลที่อ่านได้', 'สถานะ'].map((c) => h('th', { scope: 'col', text: c })))),
@@ -977,7 +1035,8 @@ function receiverSections(worker, t) {
           h('td', { class: 'numcell', text: r.topNumber ? pairText(r.topNumber, r.bottomNumber) : '–' }),
           h('td', null, badge(kind, label),
             r.status === 'mismatch' ? h('span', { class: 't-sub', text: `ในระบบ ${pairText(r.storedTop, r.storedBottom)}` }) : null,
-            r.reason ? h('span', { class: 't-sub', text: r.reason }) : null));
+            r.reason ? h('span', { class: 't-sub', text: r.reason }) : null,
+            assignButton(r)));
       }))))] : empty('ยังไม่มีโพสต์', 'โพสต์ใหม่ของช่องจะขึ้นที่นี่ พร้อมผลที่อ่านได้')),
   ];
 }
@@ -1098,6 +1157,7 @@ const ACTIONS = {
   'login.recovery_code': 'เข้าระบบด้วยรหัสสำรอง', 'me.recovery_codes': 'สร้างรหัสสำรองใหม่',
   'draw.corrected': 'ระบบอัปเดตผล', 'draw.conflict': 'ผลที่ทีมแก้ไม่ตรงกับข้อมูลที่เข้ามา', 'draw.override': 'แก้ผล', 'draw.lock': 'ยืนยันผล',
   'draw.unlock': 'ยกเลิกการแก้ของทีม', 'draw.telegram': 'บันทึกผลจาก Telegram', 'draw.telegram_mismatch': 'ผลที่อ่านจากรูปไม่ตรงกับในระบบ',
+  'draw.telegram_assign': 'บันทึกผลจากโพสต์ที่ข้าม',
 };
 const FIELDS = { name: 'ชื่อ', role: 'สิทธิ์', isActive: 'สถานะ', allowedOrigins: 'เว็บที่อนุญาต', rateLimitPerMin: 'จำกัด/นาที' };
 function showValue(field, v) {

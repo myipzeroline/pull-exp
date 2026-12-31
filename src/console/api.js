@@ -6,6 +6,7 @@ import { safeEqual } from '../lib/security.js';
 import { WORKER_LEASE } from '../db/leases-repo.js';
 import { freshness } from '../lib/freshness.js';
 import { SLUG_PATTERN } from '../api/schemas.js';
+import { parseCard } from '../telegram/card.js';
 
 const LOGIN_PER_MIN = 10;
 const PREFIX = '/admin/api';
@@ -139,6 +140,13 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
   const tgConfigured = Boolean(tg.apiId && tg.apiHash && tg.channel);
   /** Whether results get stored: the worker's own mode (it may run with another .env), else this server's. */
   const fillInOf = (lease) => lease?.state?.telegram?.fillIn ?? tg.fillIn;
+  /** The numbers on a skipped post's card (what OCR read), for the team to store it by hand; null when none. */
+  const numbersOn = (ocrText) => {
+    const f = parseCard(ocrText ?? '').fields;
+    const top = f.full ?? f.first ?? f.top3 ?? null;
+    const bottom = f.bottom2 ?? f.last2 ?? null;
+    return top || bottom ? { top, bottom } : null;
+  };
   /** The Telegram reader: what the worker reports, today's outcomes and the latest posts (never the channel name). */
   const telegramView = async (lease) => {
     if (!tg.channel) return { configured: false, fillIn: fillInOf(lease), state: lease?.state?.telegram ?? null, today: null, recent: [] };
@@ -146,7 +154,8 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
     const [today, recent] = await Promise.all([
       repos.telegramPosts.summary({ channel: tg.channel, since }), repos.telegramPosts.recent({ channel: tg.channel, limit: 10 }),
     ]);
-    const view = { configured: tgConfigured, fillIn: fillInOf(lease), state: lease?.state?.telegram ?? null, today, recent: recent.map(({ channel, ...r }) => r) };
+    const posts = recent.map(({ channel, ocrText, ...r }) => ({ ...r, read: r.status === 'skipped' ? numbersOn(ocrText) : null }));
+    const view = { configured: tgConfigured, fillIn: fillInOf(lease), state: lease?.state?.telegram ?? null, today, recent: posts };
     return JSON.parse(JSON.stringify(view).replaceAll(tg.channel, 'channel'));
   };
   /** Which worker reads Telegram (its heartbeat renews the lease), or null when none ever ran. */
@@ -353,6 +362,31 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
         telegram: await telegramView(lease),
       },
     };
+  });
+
+  // a skipped post (e.g. the name on the card was not readable): an admin picks its lottery and stores the result
+  route('POST', '/receiver/posts/:id/assign', {
+    ...authed(admin),
+    schema: {
+      params: idParams,
+      body: body({
+        slug: { type: 'string', pattern: SLUG_PATTERN }, date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+        top: { type: 'string', pattern: '^\\d{1,16}$' }, bottom: { type: 'string', pattern: '^\\d{1,8}$' }, reason: reasonField,
+      }, ['slug', 'date', 'top', 'bottom', 'reason']),
+    },
+  }, async (req) => {
+    const post = tg.channel ? await repos.telegramPosts.get(tg.channel, req.params.id) : null;
+    if (!post) throw new ApiError(404, 'not_found', 'ไม่พบโพสต์นี้');
+    if (!['skipped', 'pending', 'read'].includes(post.status)) throw new ApiError(409, 'post_stored', 'โพสต์นี้บันทึกผลไปแล้ว');
+    const { slug, date, top, bottom } = req.body;
+    validDrawDate(date);
+    const reason = reasonOf(req);
+    if (!(await repos.lotteries.get(slug))) throw new ApiError(404, 'not_found', 'ไม่พบหวยนี้');
+    if (await repos.draws.get(slug, date)) throw new ApiError(409, 'draw_exists', 'งวดนี้มีผลแล้ว ถ้าผลผิด ให้กด "แก้ผล" ที่หน้าหวยนั้น');
+    await repos.draws.override(slug, date, { top, bottom, reason, actor: actor(req), now: now() });
+    await repos.telegramPosts.assign({ channel: tg.channel, messageId: post.messageId, slug, drawDate: date, top, bottom, reason: `ทีมเลือกหวยให้ (${req.user.email})` });
+    await repos.audit.record({ actor: actor(req), action: 'draw.telegram_assign', target: `${slug} ${date}`, details: { to: { top, bottom }, reason }, ip: req.ip });
+    return { ok: true, data: null };
   });
 
   route('GET', '/types', authed(), async () => {

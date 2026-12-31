@@ -39,3 +39,11 @@ test('the number may come on the line after its label (sparse OCR splits a wide 
   // a label left without its number does not take a later label's line
   assert.deepEqual(parseCard('ทดสอบ\n3ตัวบน\n2ตัวล่าง\n80').fields, { bottom2: '80' });
 });
+
+test('a 0 that OCR read as the letter o inside a number still counts (o8 → 08)', () => {
+  const card = parseCard('ลาว HD\nล 3ตัวบน\n657 |\nล  2ตัวล่าง\no8 |\nผลรางวัลโดย example.com');
+  assert.deepEqual(card.fields, { top3: '657', bottom2: '08' });
+  assert.equal(parseCard('ลาวพิเศษ\n3ตัวบน 6O7\n2ตัวล่าง 65').fields.top3, '607');
+  assert.equal(parseCard('ลาวพิเศษ\n3ตัวบน 514\n2ตัวล่าง oo').fields.bottom2, undefined, 'letters only: not a number');
+  assert.equal(parseCard('ฮานอย VIP\n3ตัวบน 514\n2ตัวล่าง 65').title, 'ฮานอย VIP', 'names are left alone');
+});

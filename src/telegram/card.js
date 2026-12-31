@@ -14,6 +14,8 @@ const LABELS = [
   ['last2', /ท.{0,2}าย\s*2\s*ต/],
 ];
 const CREDIT = /ผลรางวัลโดย|\.com\b/;
+// OCR now and then reads a 0 as the letter o ("o8"): inside a run of digits it is a 0 (letters alone stay letters)
+const zeros = (line) => line.replace(/(?<![A-Za-z\u0E00-\u0E7F])[0-9oO]{2,6}(?![A-Za-z\u0E00-\u0E7F])/g, (t) => (/\d/.test(t) ? t.replace(/[oO]/g, '0') : t));
 const THAI = /[\u0E01-\u0E2E]/;
 
 /** Drop decorations OCR reads before the name (e.g. "Hu", "y |") up to the first Thai letter. */
@@ -23,7 +25,7 @@ export const cleanTitle = (line) => line.replace(/^(?:[A-Za-z]{1,3}\b|[|\-–—
  * @returns {{ title: string|null, fields: { full?, top3?, top2?, bottom2?, first?, last2? }, date: string|null, pending: boolean }}
  */
 export function parseCard(text) {
-  const lines = arabic(String(text ?? '')).split('\n').map((l) => l.trim()).filter(Boolean);
+  const lines = arabic(String(text ?? '')).split('\n').map((l) => zeros(l.trim())).filter(Boolean);
   const fields = {};
   let title = null;
   let pending = null; // a label whose number OCR put on the next line

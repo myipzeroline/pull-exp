@@ -195,5 +195,11 @@ describe('telegram collector', () => {
     assert.equal(f.calls.intervals, 0, 'no re-read after stop');
     assert.equal(f.adapter.closed, true);
   });
-});
 
+  test('a card still waiting for its result ("รอผล") is recorded as pending, not skipped', async () => {
+    const f = fakes();
+    await f.collector.handle(post(9, 'ฮังเสิง VIP เชซ้า\n3ตัวบน\nรอผล\n2ตัวล่าง 80\nผลรางวัลโดย example.com'));
+    assert.equal(f.posts.get(9).status, 'pending');
+    assert.match(f.calls.replies[0].text, /^\[รอผล\]/);
+  });
+});

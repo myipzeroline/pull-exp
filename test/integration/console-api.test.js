@@ -295,6 +295,40 @@ describe('console API: receiver status', { skip: skipIfNoDb }, () => {
     });
   });
 
+  test('a skipped post shows the numbers read from it; an admin picks its lottery and the result is stored', async () => {
+    await withRollback(pool, async (conn) => {
+      const { app, auth, repos } = await consoleApp(conn, { TG_API_ID: '1', TG_API_HASH: 'x', TG_SOURCE_CHANNEL: 'zz_channel' });
+      await readyUser(auth);
+      await readyUser(auth, { email: 'zz-viewer@example.com', role: 'viewer' });
+      await repos.lotteries.upsertMany([{ slug: 'zz-test-as', sourceId: null, code: null, nameTh: 'ทดสอบเลือกหวย', type: 'zztest', flag: null, drawTime: '15:30', sourceUrl: null, isActive: true, sortOrder: 900 }]);
+      const at = new Date(Date.now() - 60000);
+      await repos.telegramPosts.record({ channel: 'zz_channel', messageId: 501, postedAt: at, status: 'skipped', title: 'AY VIP', reason: 'ชื่อหวยไม่ชัด (อ่านได้ "AY VIP")',
+        ocrText: 'uA VIP\nล 3ตัวบน\n239 )\nล 2ตัวล่าง\n47 |\nผลรางวัลโดย zz_channel.com' });
+      const c = client(app);
+      await c.login('zz-admin@example.com', PASSWORD);
+      const listed = (await c.req('GET', '/receiver')).json().data.telegram.recent.find((r) => r.messageId === 501);
+      assert.deepEqual(listed.read, { top: '239', bottom: '47' });
+      assert.equal(listed.ocrText, undefined, 'the OCR text (it credits the channel) is never sent');
+      const v = client(app);
+      await v.login('zz-viewer@example.com', PASSWORD);
+      const body = { slug: 'zz-test-as', date: '2026-12-30', top: '239', bottom: '47', reason: 'ตรวจกับรูปในกลุ่มแล้ว' };
+      assert.equal((await v.req('POST', '/receiver/posts/501/assign', body)).statusCode, 403);
+      assert.equal((await c.req('POST', '/receiver/posts/999999/assign', body)).statusCode, 404);
+      assert.equal((await c.req('POST', '/receiver/posts/501/assign', { ...body, slug: 'zz-test-none' })).statusCode, 404);
+      const res = await c.req('POST', '/receiver/posts/501/assign', body);
+      assert.equal(res.statusCode, 200);
+      const d = await repos.draws.get('zz-test-as', '2026-12-30');
+      assert.deepEqual([d.topNumber, d.bottomNumber, d.locked, d.origin], ['239', '47', true, 'manual']);
+      const post = (await repos.telegramPosts.recent({ channel: 'zz_channel', limit: 5 })).find((r) => r.messageId === 501);
+      assert.deepEqual([post.status, post.lotterySlug, post.drawDate, post.topNumber], ['inserted', 'zz-test-as', '2026-12-30', '239']);
+      assert.ok((await c.req('GET', '/audit?limit=5')).json().data.some((r) => r.action === 'draw.telegram_assign'));
+      assert.equal((await c.req('POST', '/receiver/posts/501/assign', body)).statusCode, 409, 'stored already');
+      await repos.telegramPosts.record({ channel: 'zz_channel', messageId: 502, postedAt: at, status: 'skipped', reason: 'x' });
+      assert.equal((await c.req('POST', '/receiver/posts/502/assign', body)).statusCode, 409, 'that draw has a result: correct it on the lottery page instead');
+      await app.close();
+    });
+  });
+
   test('overview: freshness comes from arriving results, fill-ins carry their origin, open mismatches are listed', async () => {
     await withRollback(pool, async (conn) => {
       const { app, auth, repos } = await consoleApp(conn, { TG_API_ID: '1', TG_API_HASH: 'x', TG_SOURCE_CHANNEL: 'zz_channel' });

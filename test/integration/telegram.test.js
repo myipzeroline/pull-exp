@@ -31,8 +31,9 @@ describe('telegram storage', { skip: skipIfNoDb }, () => {
       assert.equal(await telegramPosts.lastMessageId(CH), 11);
       const recent = await telegramPosts.recent({ channel: CH, limit: 5 });
       assert.deepEqual(recent.map((r) => [r.messageId, r.status]), [[11, 'mismatch'], [10, 'inserted']]);
+      await telegramPosts.record({ channel: CH, messageId: 12, postedAt: at(1), status: 'pending', reason: 'ยังไม่ออกผล' });
       const sum = await telegramPosts.summary({ channel: CH, since: at(0) });
-      assert.deepEqual([sum.inserted, sum.mismatch, sum.skipped, sum.total], [1, 1, 0, 2]);
+      assert.deepEqual([sum.inserted, sum.mismatch, sum.skipped, sum.pending, sum.total], [1, 1, 0, 1, 3]);
       assert.equal(sum.lastPostAt.toISOString(), at(1).toISOString());
     });
   });

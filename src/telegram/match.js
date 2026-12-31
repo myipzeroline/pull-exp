@@ -79,7 +79,7 @@ export function toDraw(card, lottery, shape, offset, drawAt) {
   const topLen = shape?.topLen ?? 3;
   const bottomLen = shape?.bottomLen ?? 2;
   const drawDate = bangkokDate(drawAt.getTime() + (offset ?? 0) * DAY_MS);
-  if (card.pending) return { reason: 'ยังไม่ออกผล (การ์ดขึ้น "รอผล")' };
+  if (card.pending) return { reason: 'ยังไม่ออกผล (การ์ดขึ้น "รอผล")', pending: true }; // the channel posts again with the result
   // a lottery we keep with the full number (5–6 digits) is filled with 3 ตัวบน when the card shows only that
   const full = topLen === 3 ? undefined : f.full ?? f.first;
   const top = full ?? f.top3 ?? (topLen === 3 && f.full?.length === 3 ? f.full : undefined);
