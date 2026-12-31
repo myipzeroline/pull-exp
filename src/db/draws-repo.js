@@ -181,10 +181,14 @@ export function createDrawsRepo(db) {
       });
     },
 
-    /** Correction history, newest first; optionally for one lottery or one draw. */
-    async revisions({ slug, date, page = 1, limit = 50 } = {}) {
+    /** Correction history, newest first; optionally for one lottery or one draw, or only changes from `since` on. */
+    async revisions({ slug, date, since, page = 1, limit = 50 } = {}) {
       const conds = [];
       const params = [];
+      if (since) {
+        conds.push('r.at >= ?');
+        params.push(since);
+      }
       if (slug) {
         conds.push('r.lottery_slug = ?');
         params.push(slug);

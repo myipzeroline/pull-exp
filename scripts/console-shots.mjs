@@ -112,6 +112,9 @@ async function signIn(page, vp, { useRecovery = false } = {}) {
 const DEMO_NOW = Date.now();
 const ago = (min) => new Date(DEMO_NOW - min * 60000).toISOString();
 const demoRevisions = [
+  { id: 6, slug: 'laosuper', name: 'ลาวซูเปอร์', type: 'laos', flag: 'laos', drawDate: '2026-12-31', oldTop: '729', oldBottom: '77', newTop: '07729', newBottom: '77', origin: 'telegram', actorLabel: null, reason: 'เลขเต็มจากโพสต์ Telegram', at: ago(2) },
+  { id: 5, slug: 'laosvip', name: 'ลาว VIP', type: 'laos', flag: 'laos', drawDate: '2026-12-31', oldTop: '682', oldBottom: '46', newTop: '04682', newBottom: '46', origin: 'telegram', actorLabel: null, reason: 'เลขเต็มจากโพสต์ Telegram', at: ago(3) },
+  { id: 4, slug: 'laoshd', name: 'ลาว HD', type: 'laos', flag: 'laos', drawDate: '2026-12-31', oldTop: '657', oldBottom: '08', newTop: '98657', newBottom: '98', origin: 'telegram', actorLabel: null, reason: 'โพสต์ที่ให้ค่าเดิม อ่านด้วยกฎปัจจุบันแล้วไม่ได้ค่านั้นอีก', at: ago(5) },
   { id: 3, slug: 'goverment', name: 'รัฐบาลไทย', type: 'official', flag: 'thailand', drawDate: '2026-12-16', oldTop: '605213', oldBottom: '01', newTop: '605203', newBottom: '01', origin: 'manual', actorLabel: 'admin@example.com', reason: 'ตรวจกับประกาศกองสลากแล้ว เลขที่อ่านจากรูปผิด', at: ago(12) },
   { id: 2, slug: 'nikkei-morning', name: 'นิเคอิ รอบเช้า', type: 'stock', flag: 'japan', drawDate: '2026-12-30', oldTop: '418', oldBottom: '72', newTop: '418', newBottom: '27', origin: 'manual', actorLabel: 'staff@example.com', reason: 'รูปเบลอ อ่าน 2 ตัวล่างสลับกัน', at: ago(95) },
   { id: 1, slug: 'lao-pattana', name: 'ลาวพัฒนา', type: 'laos', flag: 'laos', drawDate: '2026-12-29', oldTop: '1234', oldBottom: '34', newTop: '4321', newBottom: '21', origin: 'manual', actorLabel: 'admin@example.com', reason: 'ตรวจกับประกาศทางการแล้ว', at: ago(60 * 26) },
@@ -141,7 +144,7 @@ async function demoMode(page) {
           row('hsi-special-morning', 'ฮั่งเส็งพิเศษ เช้า', 'special', 'หวยหุ้นพิเศษ', 'hongkong', '10:35', '337', '55'),
           row('laopatuxay', 'ลาวประตูชัย', 'laos', 'หวยลาว', 'laos', '05:45', '421', '72'),
         ];
-        const telegramMismatches = [{ slug: 'hsindex-st-morning', name: 'หุ้นฮั่งเส็ง ST เช้า', flag: 'hongkong', drawDate: '2026-12-31', postedAt: ago(26), topNumber: '182', bottomNumber: '19', storedTop: '132', storedBottom: '19' }];
+        const telegramMismatches = [{ slug: 'hsindex-st-morning', name: 'หุ้นฮั่งเส็ง ST เช้า', flag: 'hongkong', drawDate: '2026-12-31', postedAt: ago(4), topNumber: '182', bottomNumber: '19', storedTop: '132', storedBottom: '19' }];
         const health = { status: 'ok', lastResultAt: ago(3), lastResultAgeSec: 180 };
         const worker = { holder: 'server-01:4123:a1b2c3', active: true, expiresAt: ago(-3), updatedAt: ago(0.5) };
         const telegram = { configured: true, fillIn: true, state: { configured: true, connected: true, fillIn: true, lastPostAt: ago(1), lastError: null, handled: 41 } };
@@ -151,9 +154,9 @@ async function demoMode(page) {
             ...['ลาวสามัคคี', 'ลาว VIP', 'ลาวสตาร์ VIP', 'ลาวกาชาด', 'ลาวไอยรา', 'ประชาชนลาว'].map((n, i) => late(`demo-${i}`, n, 'laos', '21:30', 120 + i * 15))],
           holidays: [{ type: 'stock', typeName: 'หวยหุ้นปกติ', day: r.data.date, count: 11, due: 13, names: ['นิคเคอิเช้า', 'นิคเคอิบ่าย', 'เกาหลี', 'ไทยเย็น'] }],
         };
-        return req.respond(json({ ...r, data: { ...r.data, corrections: demoRevisions, today, telegramMismatches, health, worker, telegram, overdue } }));
+        return req.respond(json({ ...r, data: { ...r.data, corrections: demoRevisions, correctionsWeek: 23, today, telegramMismatches, health, worker, telegram, overdue } }));
       }
-      if (path === '/admin/api/corrections') return req.respond(json({ ok: true, data: demoRevisions, meta: { page: 1, limit: 50, total: 3, totalPages: 1 } }));
+      if (path === '/admin/api/corrections') return req.respond(json({ ok: true, data: demoRevisions, meta: { page: 1, limit: 50, total: demoRevisions.length, totalPages: 1 } }));
       if (path === '/admin/api/lotteries/goverment/results') {
         const r = await real(req.url());
         const items = r.data.items.map((d, i) => (i === 0
@@ -321,6 +324,7 @@ try {
     if (vp === 'desktop') {
       await page.evaluate(() => { location.hash = '#/keys'; });
       await settle(page);
+      await page.evaluate(() => document.querySelectorAll('.notice').forEach((n) => n.remove())); // notices come and go: not under test here
       const create = await page.$('.page-head .btn.primary');
       if (create) {
         await create.click();

@@ -125,6 +125,8 @@ export function loadConfig(env = process.env) {
       pollIntervalSec: int('TG_POLL_INTERVAL_SEC', 120, { min: 30, max: 3600 }),
       // store the results read from the images (false = read and report only, e.g. while checking a new setup)
       fillIn: bool('TG_FILL_IN', true),
+      // how far back each start reads (posts no run has seen; skipped or short readings again), e.g. 48 once to fill two days
+      catchUpHours: int('TG_CATCH_UP_HOURS', 24, { min: 1, max: 168 }),
     },
   };
 

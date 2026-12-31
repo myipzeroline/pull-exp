@@ -2,7 +2,7 @@
 // the UI only hides what a user cannot do.
 import {
   $root, h, nodes, api, session, toast, fail, busy, copy, icon, modal, confirmDialog, revealDialog, secretBox, onSubmit, field,
-  input, formMsg, pageFrame, section, skeleton, empty, errorBox, fill, dropdown, badge, dateTh, dateLongTh, dateTimeTh, clockTh, timeTh, int,
+  input, formMsg, pageFrame, section, skeleton, empty, errorBox, fill, dropdown, badge, notify, dateTh, dateLongTh, dateTimeTh, clockTh, timeTh, int,
   ago, todayKey, dayKey, shiftDay, safeHref,
 } from './ui.js';
 import { flagFile, flagName } from './flags.js';
@@ -334,6 +334,7 @@ function route() {
     const params = matchRoute(pattern, path);
     if (params) {
       ctx.params = params;
+      if (path !== '/') watchChanges(ctx);
       return handler(ctx);
     }
   }
@@ -444,11 +445,114 @@ function receiverProblem(worker, t, { setupLink = false } = {}) {
 // ---------- corrections: shared pieces ----------
 
 const pairText = (top, bottom) => `${top} · ล่าง ${bottom}`;
-/** "999999 · ล่าง 11 → 605203 · ล่าง 01": the old value struck through, the new one strong. */
+/** 3 digits that became the full number (same 3 ตัวบน and 2 ตัวล่าง): nothing was wrong, the number got complete. */
+const isCompletion = (oldTop, oldBottom, newTop, newBottom) => newTop?.length > oldTop?.length && newTop.endsWith(oldTop) && oldBottom === newBottom;
+/** "999999 · ล่าง 11 → 605203 · ล่าง 01": the old value struck through, the new one strong (a completion is not struck). */
 const change = (oldTop, oldBottom, newTop, newBottom) => h('span', { class: 'chg' },
-  h('s', { text: pairText(oldTop, oldBottom) }), icon('arrow'), h('strong', { text: pairText(newTop, newBottom) }));
-const ORIGIN = { source: 'ระบบอัปเดตผล', manual: 'แก้โดยทีม', unlock: 'ยกเลิกการแก้ของทีม', telegram: 'ระบบแก้จาก Telegram' };
-const originText = (r) => (r.origin === 'source' ? ORIGIN.source : `${ORIGIN[r.origin] ?? r.origin}${r.actorLabel ? ` · ${r.actorLabel}` : ''}`);
+  isCompletion(oldTop, oldBottom, newTop, newBottom)
+    ? h('span', { class: 'chg-was', text: pairText(oldTop, oldBottom) })
+    : h('s', { text: pairText(oldTop, oldBottom) }),
+  icon('arrow'), h('strong', { text: pairText(newTop, newBottom) }));
+const ORIGIN = { source: 'ระบบอัปเดตผล', manual: 'แก้โดยทีม', unlock: 'ยกเลิกการแก้ของทีม', telegram: 'ระบบแก้ผลจาก Telegram' };
+const originText = (r) => {
+  if (r.origin === 'source') return ORIGIN.source;
+  if (r.origin === 'telegram' && isCompletion(r.oldTop, r.oldBottom, r.newTop, r.newBottom)) return 'ระบบเติมเลขเต็มจาก Telegram';
+  return `${ORIGIN[r.origin] ?? r.origin}${r.actorLabel ? ` · ${r.actorLabel}` : ''}`;
+};
+
+// ---------- notices: what changed while the console is open (top right) ----------
+
+const SEEN_KEY = 'zl-seen-events';
+const FIRST_LOOK_MS = 10 * 60_000; // signing in shows what happened in the last 10 minutes
+let seenEvents = null;
+
+/** The overview's data as events a person should hear about: { key, at, group, name, kind, chip, title, text, href }. */
+function eventsOf(data) {
+  const lottery = (slug) => `#/lotteries/${encodeURIComponent(slug)}`;
+  const out = [];
+  for (const r of data.corrections ?? []) {
+    if (r.origin === 'manual' && r.actorLabel === S.me?.user?.email) continue; // your own change: you know
+    const filled = isCompletion(r.oldTop, r.oldBottom, r.newTop, r.newBottom);
+    const [group, kind, chip] = filled ? ['complete', 'ok', 'เติมเลขเต็ม']
+      : r.origin === 'telegram' ? ['correct', 'wait', 'ระบบแก้ผล'] : ['team', 'info', 'ทีมแก้ผล'];
+    out.push({
+      key: `rev:${r.id}`, at: Date.parse(r.at), group, name: r.name, kind, chip, title: `${r.name} · ${dateTh(r.drawDate)}`,
+      text: `${pairText(r.oldTop, r.oldBottom)} → ${pairText(r.newTop, r.newBottom)}${group === 'team' && r.actorLabel ? ` · ${r.actorLabel}` : ''}`,
+      href: lottery(r.slug),
+    });
+  }
+  for (const m of data.telegramMismatches ?? []) {
+    out.push({
+      key: `mm:${m.slug}|${m.drawDate}|${m.topNumber}|${m.bottomNumber}`, at: Date.parse(m.postedAt), group: 'mismatch', name: m.name,
+      kind: 'err', chip: 'ไม่ตรง', title: `${m.name} · ${dateTh(m.drawDate)}`,
+      text: `อ่านจากรูป ${pairText(m.topNumber, m.bottomNumber)} · ในระบบ ${pairText(m.storedTop, m.storedBottom)}`, href: '#/',
+    });
+  }
+  for (const i of data.overdue?.items ?? []) {
+    out.push({
+      key: `od:${i.slug}|${i.drawDate}`, at: Date.parse(i.dueAt) + 30 * 60_000, group: 'overdue', name: i.name,
+      kind: 'wait', chip: 'ยังไม่มีผล', title: `${i.name} · ${dateTh(i.drawDate)}`,
+      text: `ออกผล ${i.drawTime} น. · เลยมา ${lateText(i.lateMin)}`, href: lottery(i.slug),
+    });
+  }
+  return out;
+}
+
+/** Notify what is new since the last look (kept for the browser session); several of a kind become one notice. */
+function noticeChanges(data) {
+  let firstLook = false;
+  if (!seenEvents) {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(SEEN_KEY) ?? 'null');
+      seenEvents = saved ? new Set(saved) : null;
+    } catch { seenEvents = null; }
+    if (!seenEvents) {
+      seenEvents = new Set();
+      firstLook = true;
+    }
+  }
+  const events = eventsOf(data);
+  const fresh = events.filter((e) => !seenEvents.has(e.key) && (!firstLook || Date.now() - e.at <= FIRST_LOOK_MS));
+  for (const e of events) seenEvents.add(e.key);
+  try { sessionStorage.setItem(SEEN_KEY, JSON.stringify([...seenEvents].slice(-500))); } catch { /* private mode: in memory only */ }
+  const groups = new Map();
+  for (const e of fresh) groups.set(e.group, [...(groups.get(e.group) ?? []), e]);
+  // one notice per event, or one per kind when there are more than 2 of it; oldest first (the newest ends on top)
+  const planned = [];
+  for (const [group, list] of groups) {
+    if (list.length <= 2) {
+      planned.push(...list.map((e) => ({ ...e, count: 1 })));
+      continue;
+    }
+    const names = list.slice(0, 3).map((e) => e.name).join(', ');
+    planned.push({
+      kind: list[0].kind, chip: list[0].chip, title: `${list[0].chip} ${int(list.length)} งวด`, count: list.length, at: Math.max(...list.map((e) => e.at)),
+      text: list.length > 3 ? `${names} และอีก ${int(list.length - 3)} งวด` : names,
+      href: ['complete', 'correct', 'team'].includes(group) ? '#/corrections' : '#/',
+    });
+  }
+  planned.sort((a, b) => a.at - b.at);
+  // room for 4 notices (2 on a phone): beyond that, the newest stay and one notice sums up the rest
+  const room = matchMedia('(max-width: 640px)').matches ? 2 : 4;
+  if (planned.length > room) {
+    const rest = planned.slice(0, planned.length - (room - 1));
+    const byChip = new Map();
+    for (const p of rest) byChip.set(p.chip, (byChip.get(p.chip) ?? 0) + p.count);
+    notify({
+      kind: 'info', chip: 'อัปเดต', title: `อีก ${int(rest.reduce((n, p) => n + p.count, 0))} รายการ`,
+      text: [...byChip].map(([chip, n]) => `${chip} ${int(n)}`).join(' · '), href: '#/corrections',
+    });
+    planned.splice(0, rest.length);
+  }
+  planned.forEach((p) => notify(p));
+}
+
+/** On pages other than the overview (which already polls): look for changes every 30 s. */
+function watchChanges(ctx) {
+  const look = () => api('/overview', { quiet: true }).then(({ data }) => { if (ctx.alive()) noticeChanges(data); }).catch(() => {});
+  look();
+  ctx.every(30_000, look);
+}
 
 /** Status of one stored draw: corrected by the team (how often), or confirmed by the team as it was. */
 function drawBadges(d) {
@@ -511,7 +615,6 @@ const apiExample = (path, key = 'lt_ใส่ API key') => `curl -H "x-api-key: 
 function overviewPage(ctx) {
   const healthSlot = h('div', null, skeleton(1));
   const todaySlot = h('div', null, skeleton(4));
-  const correctionsSlot = h('div');
   const live = h('span', { class: 'live on' }, h('i', { 'aria-hidden': 'true' }), 'อัปเดตเองทุก 30 วินาที');
   const seen = new Set();
   let first = true;
@@ -521,7 +624,6 @@ function overviewPage(ctx) {
     actions: isAdmin() ? h('button', { class: 'btn primary', type: 'button', on: { click: () => createKeyDialog(() => go('/keys')) } }, icon('plus'), 'สร้าง API key') : null,
   },
   section({ title: 'สถานะระบบ' }, healthSlot),
-  correctionsSlot,
   section({ title: 'ผลวันนี้', aside: live, flush: true }, todaySlot)));
 
   const load = async (refresh = false) => {
@@ -542,15 +644,11 @@ function overviewPage(ctx) {
           fact('ผลวันนี้', `${int(data.counts.today)} หวย`),
           fact('ผลในระบบ', `${int(data.counts.draws)} งวด`),
           fact('API key ที่ใช้งาน', int(data.counts.keysActive)),
-          fact('เรียก API แล้ว', `${int(data.counts.requests)} ครั้ง`)),
+          fact('เรียก API แล้ว', `${int(data.counts.requests)} ครั้ง`),
+          h('span', null, 'การแก้ไขผล 7 วัน ', h('a', { href: '#/corrections' }, h('strong', { text: `${int(data.correctionsWeek ?? 0)} รายการ` })))),
         overdueCallout(data.overdue),
         data.telegramMismatches?.length ? mismatchCallout(data.telegramMismatches) : null));
-      correctionsSlot.replaceChildren(...nodes(data.corrections.length ? section({
-        title: 'ผลที่ถูกแก้ไขล่าสุด', sub: '7 วันที่ผ่านมา', aside: h('a', { href: '#/corrections' }, 'ดูทั้งหมด'),
-      }, h('ul', { class: 'revs' }, data.corrections.map((r) => h('li', null,
-        h('a', { href: `#/lotteries/${encodeURIComponent(r.slug)}` }, flagImg(r.flag), h('span', { text: `${r.name} · ${dateTh(r.drawDate)}` })),
-        change(r.oldTop, r.oldBottom, r.newTop, r.newBottom),
-        h('span', { class: 't-sub', text: `${originText(r)} · ${ago(r.at)}` }))))) : null));
+      noticeChanges(data);
       const jump = (type) => document.getElementById(`g-${type}`)?.scrollIntoView({
         block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
       });

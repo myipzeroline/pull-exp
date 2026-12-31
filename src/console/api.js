@@ -275,13 +275,12 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
     const dayAgo = new Date(now().getTime() - 86_400_000);
     const [counts, draws, today, keys, recent, lease, lastResultAt, tgMismatches, overdue] = await Promise.all([
       repos.lotteries.counts(), repos.draws.count(), repos.draws.byDate(date), repos.apiKeys.list(),
-      repos.draws.revisions({ page: 1, limit: 10 }), repos.leases.get(WORKER_LEASE),
+      repos.draws.revisions({ page: 1, limit: 20, since: new Date(now().getTime() - RECENT_CORRECTION_DAYS * 86_400_000) }), repos.leases.get(WORKER_LEASE),
       repos.draws.latestResultAt({ since: todayBangkok(dayAgo) }),
       Promise.all(tgNames.map((channel) => repos.telegramPosts.openMismatches({ channel, since: dayAgo })))
         .then((lists) => lists.flat().sort((a, b) => new Date(b.postedAt) - new Date(a.postedAt))),
       overdueNow(),
     ]);
-    const since = now().getTime() - RECENT_CORRECTION_DAYS * 86_400_000;
     const fresh = freshness({ lastResultAt, now: now() });
     return {
       ok: true,
@@ -301,7 +300,9 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
           slug: m.lotterySlug, name: m.name, flag: m.flag ?? null, drawDate: m.drawDate, postedAt: m.postedAt,
           topNumber: m.topNumber, bottomNumber: m.bottomNumber, storedTop: m.storedTop, storedBottom: m.storedBottom,
         })),
-        corrections: recent.items.filter((r) => new Date(r.at).getTime() >= since).map(revisionToJson),
+        // the newest changes (for notices) and how many there were in 7 days (for the status line)
+        corrections: recent.items.map(revisionToJson),
+        correctionsWeek: recent.total,
         overdue,
       },
     };

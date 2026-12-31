@@ -5,12 +5,9 @@ import { cleanTitle, parseCaption, parseCard } from './card.js';
 import { compare, learnBottomRules, learnDateOffsets, matchLottery, toDraw } from './match.js';
 
 const CONTEXT_TTL_MS = 3_600_000; // lotteries, number shapes and date labelling are re-read hourly
-const CATCH_UP_WINDOW_MS = 24 * 3_600_000; // every start reads the posts of the last 24 h it never saw (not the whole channel)
 const QUIET_AFTER_MS = 30 * 60_000; // backlog posts older than this are read without forwarding them into the group
 const CATCH_UP_LIMIT = 500;
 const RECHECK_POSTS = 20;
-// after a restart, posts of the last 24 h that were not stored are read once more (an update may read them now)
-const RETRY_WINDOW_MS = 24 * 3_600_000;
 
 /** "31/12/69" (Buddhist-era short year) from "2026-12-31". */
 const shortThaiDate = (ymd) => `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}/${String(Number(ymd.slice(0, 4)) + 543).slice(2)}`;
@@ -26,6 +23,9 @@ const daysApart = (a, b) => Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`
  */
 export function createTelegramCollector({ adapter, reader, repos, log, config, timers = globalThis, now = () => new Date() }) {
   const channels = config.channels?.length ? config.channels : [config.channel];
+  // every start reads the posts of the last 24 h (TG_CATCH_UP_HOURS) that no run saw, and reads again the ones in that
+  // window that were not stored or came out short (an update may read them now) — never the whole channel
+  const windowMs = (config.catchUpHours ?? 24) * 3_600_000;
   const compareOnly = new Set(config.compareOnly ?? []);
   // what each channel did, by its number (the console never names a channel)
   const sources = channels.map((name, i) => ({ index: i + 1, compareOnly: compareOnly.has(name), lastPostAt: null, handled: 0 }));
@@ -212,7 +212,7 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
   /** Read again, once, what an earlier run could not store (only read while it could not write, or skipped by older rules). */
   async function retryUnstored(channel) {
     const statuses = writes(channel) ? ['read', 'skipped', 'mismatch'] : ['skipped'];
-    const since = new Date(now().getTime() - RETRY_WINDOW_MS);
+    const since = new Date(now().getTime() - windowMs);
     const ids = await repos.telegramPosts.unstored({ channel, since, statuses });
     // read as 3 digits for a lottery that keeps 5–6: a better reader may now get the full number from the same card
     if (writes(channel) && repos.telegramPosts.shortReadings) {
@@ -231,7 +231,7 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
   async function catchUp(channel) {
     const last = await repos.telegramPosts.lastMessageId(channel);
     if (last !== null) await handleAll(await adapter.history(channel, { minId: last, limit: CATCH_UP_LIMIT }), { backlog: true });
-    if (!stopping) await handleAll(await postsSince(channel, new Date(now().getTime() - CATCH_UP_WINDOW_MS)), { backlog: true });
+    if (!stopping) await handleAll(await postsSince(channel, new Date(now().getTime() - windowMs)), { backlog: true });
     if (last !== null && !stopping) {
       await retryUnstored(channel).catch((err) => log.warn({ err: err.message }, 'could not read the unstored posts again'));
     }

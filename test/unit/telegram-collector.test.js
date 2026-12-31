@@ -12,7 +12,7 @@ const LOTTERIES = [
 const CARD = (title, top, bottom) => `${title}\n3ตัวบน ${top}\n2ตัวล่าง ${bottom}\nผลรางวัลโดย example.com`;
 const post = (id, text, at = '2026-12-31T10:36:00', hasPhoto = true, extra = {}) => ({ id, date: bkk(at), hasPhoto, text, channel: 'chan', caption: '', ...extra });
 
-function fakes({ fillIn = true, stored = {}, now = undefined, channels = ['chan'], compareOnly = [], topLen = 3, fullHistory = [] } = {}) {
+function fakes({ fillIn = true, stored = {}, now = undefined, channels = ['chan'], compareOnly = [], topLen = 3, fullHistory = [], catchUpHours = undefined } = {}) {
   const calls = { forwarded: [], replies: [], fillIn: [], complete: [], correct: [], history: [], latest: [], since: [], audit: [], intervals: 0 };
   // posts of the first channel are keyed by message id alone (most tests use one channel), others by "channel:id"
   const key = (channel, id) => (channel === 'chan' ? id : `${channel}:${id}`);
@@ -82,7 +82,7 @@ function fakes({ fillIn = true, stored = {}, now = undefined, channels = ['chan'
     },
   };
   const timers = { setInterval: () => { calls.intervals += 1; return 1; }, clearInterval: () => {} };
-  const config = { channel: channels[0], channels, compareOnly, fillIn, pollIntervalSec: 120 };
+  const config = { channel: channels[0], channels, compareOnly, fillIn, pollIntervalSec: 120, catchUpHours };
   const collector = createTelegramCollector({ adapter, reader, repos, log: silentLog, config, timers, now });
   return { collector, adapter, calls, posts, draws };
 }
@@ -380,6 +380,16 @@ describe('telegram collector', () => {
     await f.collector.handle(post(95, CARD('ผ example.com', '627', '42'), '2026-12-31T17:10:00', true,
       { caption: 'ผลหวยฮานอยเฉพาะกิจออกแล้ว\nงวดวันที่ 31 ธันวาคม 2569' }));
     assert.deepEqual([f.posts.get(95).status, f.posts.get(95).lotterySlug], ['inserted', 'hn-special']);
+  });
+
+  test('TG_CATCH_UP_HOURS widens what a start reads (e.g. 48 h once, to fill two days)', async () => {
+    const f = fakes({ catchUpHours: 48, now: () => bkk('2026-12-31T12:00:00') });
+    f.posts.set(1, { messageId: 1, channel: 'chan', postedAt: bkk('2026-12-30T08:00:00'), status: 'skipped' }); // 28 h ago
+    f.adapter.byIds = async (_channel, ids) => { f.calls.byIds = ids; return []; };
+    await f.collector.start();
+    assert.deepEqual(f.calls.since.map((d) => d.toISOString()), [bkk('2026-12-29T12:00:00').toISOString()]);
+    assert.deepEqual(f.calls.byIds, [1], 'a skipped post 28 h back is read again too');
+    await f.collector.stop();
   });
 });
 

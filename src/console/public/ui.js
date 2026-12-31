@@ -366,3 +366,48 @@ export function dropdown(name, { label, button, panel }) {
 
 /** Status chip that always carries a word (never color alone). kind: ok | wait | err | info | idle */
 export const badge = (kind, text) => h('span', { class: `badge${kind === 'idle' ? '' : ` b-${kind}`}`, text });
+
+// ---------- notices: what changed in the system, top right (the bottom toast answers the user's own actions) ----------
+
+let $notices = null;
+const NOTICE_MS = 8000;
+const MAX_NOTICES = 4;
+
+/** Under the top bar, and under the page heading while it is on screen: its actions stay clickable. */
+function placeNotices() {
+  if (!$notices?.children.length) return;
+  const bar = document.querySelector('.topbar')?.getBoundingClientRect();
+  const head = document.querySelector('.page-head')?.getBoundingClientRect();
+  const below = Math.max(bar?.bottom ?? 0, head && head.bottom > 0 ? head.bottom : 0);
+  $notices.style.top = `${Math.round(below + 12)}px`;
+}
+
+/** A notice that stays 8 s (longer while pointed at or focused); clicking it opens `href`. */
+export function notify({ kind = 'info', chip, title, text = '', href = null }) {
+  if (!$notices) {
+    $notices = h('div', { class: 'notices', role: 'region', 'aria-label': 'การแจ้งเตือน', 'aria-live': 'polite' });
+    document.body.append($notices);
+    addEventListener('scroll', placeNotices, { passive: true });
+    addEventListener('resize', placeNotices, { passive: true });
+  }
+  let timer = null;
+  const close = () => {
+    clearTimeout(timer);
+    item.classList.add('out');
+    setTimeout(() => item.remove(), matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 160);
+  };
+  const wait = (ms) => { clearTimeout(timer); timer = setTimeout(close, ms); };
+  const main = h(href ? 'a' : 'div', { class: 'notice-main', href, on: href ? { click: close } : null },
+    h('span', { class: 'notice-head' }, badge(kind, chip), h('strong', { class: 'notice-title', text: title })),
+    text ? h('span', { class: 'notice-text', text }) : null);
+  const item = h('div', { class: 'notice' }, main,
+    h('button', { class: 'btn quiet icon-only notice-x', type: 'button', 'aria-label': 'ปิดการแจ้งเตือน', on: { click: close } }, icon('x')));
+  item.addEventListener('mouseenter', () => clearTimeout(timer));
+  item.addEventListener('mouseleave', () => wait(4000));
+  item.addEventListener('focusin', () => clearTimeout(timer));
+  item.addEventListener('focusout', () => wait(4000));
+  $notices.prepend(item); // the newest on top
+  while ($notices.children.length > MAX_NOTICES) $notices.lastElementChild.remove();
+  placeNotices();
+  wait(NOTICE_MS);
+}

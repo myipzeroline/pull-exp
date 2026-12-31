@@ -323,6 +323,23 @@ dialog.modal::backdrop{background:oklch(0.23 0.012 293 / .4)}
   max-width:calc(100vw - 32px);text-align:center}
 .toast.show{opacity:1;transform:translate(-50%,0)}
 .toast.err{background:var(--err)}
+/* notices: changes in the system, stacked top right under the top bar (a floating layer: hairline + menu shadow) */
+.notices{position:fixed;top:72px;right:16px;z-index:var(--z-toast);display:grid;gap:8px;width:min(372px,calc(100vw - 32px));pointer-events:none}
+.notice{pointer-events:auto;display:flex;align-items:flex-start;gap:4px;padding:12px 6px 12px 14px;background:var(--surface);
+  border:1px solid var(--line);border-radius:var(--r);box-shadow:0 12px 32px oklch(0.23 0.012 293 / .14);
+  animation:notice-in .2s cubic-bezier(.2,.8,.2,1)}
+.notice.out{opacity:0;transform:translateY(-4px);transition:opacity .15s ease-in,transform .15s ease-in}
+.notice-main{display:grid;gap:5px;flex:1;min-width:0;color:var(--ink);text-decoration:none}
+a.notice-main:hover .notice-title{text-decoration:underline;text-underline-offset:3px}
+.notice-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+.notice-title{font-size:14px;line-height:1.35}
+.notice-text{font-size:13px;line-height:1.45;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.notice-x{flex:none;margin-top:-4px}
+@keyframes notice-in{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.notice{animation:none}.notice.out{transition:none}}
+@media (max-width:640px){.notices{top:64px;left:12px;right:12px;width:auto}}
+/* a completed number is not a wrong one: the old digits are not struck through */
+.chg .chg-was{color:var(--ink-2)}
 .live{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--ink-2)}
 .live i{width:8px;height:8px;border-radius:50%;background:var(--ink-2)}
 .live.on i{background:var(--ok);animation:pulse 2.4s infinite}

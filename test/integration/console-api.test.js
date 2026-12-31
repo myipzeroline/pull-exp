@@ -439,6 +439,7 @@ describe('console API: result corrections', { skip: skipIfNoDb }, () => {
       assert.equal((await c.req('GET', '/conflicts')).statusCode, 404);
       const ov = (await c.req('GET', '/overview')).json().data;
       assert.ok(ov.corrections.some((x) => x.slug === 'zz-test-k'));
+      assert.ok(Number.isInteger(ov.correctionsWeek) && ov.correctionsWeek >= 1, 'how many changes in 7 days (for the status line)');
       assert.equal(ov.conflicts, undefined);
       const audit = (await c.req('GET', '/audit?limit=10')).json().data.map((r) => r.action);
       assert.ok(audit.includes('draw.override'));

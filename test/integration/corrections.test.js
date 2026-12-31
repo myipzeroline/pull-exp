@@ -141,6 +141,8 @@ describe('result corrections', { skip: skipIfNoDb }, () => {
       assert.equal(latest.revision, 2);
       const recent = (await draws.revisions({ page: 1, limit: 50 })).items.filter((i) => i.slug === 'zz-test-c');
       assert.equal(recent[0].nameTh, 'ทดสอบแก้ผล');
+      const future = await draws.revisions({ slug: 'zz-test-c', since: new Date(Date.now() + 3_600_000) });
+      assert.deepEqual([future.items.length, future.total], [0, 0], 'since: only changes from then on');
     });
   });
 });
