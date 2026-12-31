@@ -227,8 +227,9 @@ describe('console API', { skip: skipIfNoDb }, () => {
       assert.ok(Array.isArray(lotteries.json().data));
       assert.equal((await c.req('GET', '/results?date=2026-02-30')).statusCode, 400);
       assert.equal((await c.req('GET', '/lotteries/zz-none')).statusCode, 404);
-      const jobs = (await c.req('GET', '/jobs')).json().data;
-      assert.equal(typeof jobs.source.pollIntervalSec, 'number');
+      const receiver = (await c.req('GET', '/receiver')).json().data;
+      assert.equal(typeof receiver.telegram.configured, 'boolean');
+      assert.equal((await c.req('GET', '/jobs')).statusCode, 404, 'the old scraper page is gone');
       await app.close();
     });
   });
@@ -246,7 +247,7 @@ describe('console API', { skip: skipIfNoDb }, () => {
   });
 });
 
-describe('console API: scraper status', { skip: skipIfNoDb }, () => {
+describe('console API: receiver status', { skip: skipIfNoDb }, () => {
   let pool;
   before(async () => {
     pool = createTestPool();
@@ -254,54 +255,30 @@ describe('console API: scraper status', { skip: skipIfNoDb }, () => {
   });
   after(async () => pool?.end());
 
-  test('the scraper page shows which worker fetches and what it is doing', async () => {
+  test('the receiver page shows which worker reads Telegram and its state', async () => {
     await withRollback(pool, async (conn) => {
       const { app, auth, repos } = await consoleApp(conn);
       await readyUser(auth);
       await conn.query("DELETE FROM worker_leases WHERE name = 'scraper'"); // rolled back: hides a real worker's row
-      const state = { poll: { mode: 'due', due: 3, nextAt: null }, history: { nextAt: null }, source: { coolingDownUntil: null, reason: null, status: null } };
-      await repos.leases.acquire('scraper', 'zz-host:1:abc', { ttlMs: 180000, now: new Date(), state });
+      const telegram = { configured: true, connected: true, fillIn: true, lastPostAt: null, lastError: null, handled: 0 };
+      await repos.leases.acquire('scraper', 'zz-host:1:abc', { ttlMs: 180000, now: new Date(), state: { telegram } });
       const c = client(app);
       await c.login('zz-admin@example.com', PASSWORD);
-      const data = (await c.req('GET', '/jobs')).json().data;
-      assert.equal(data.scraper.holder, 'zz-host:1:abc');
-      assert.equal(data.scraper.active, true);
-      assert.deepEqual(data.scraper.poll, state.poll);
-      assert.equal(data.source.idlePollIntervalSec, 300);
-      assert.equal(data.source.historyIntervalHours, 1);
-      assert.equal(data.source.staleAfterSec, 750);
-      assert.equal(data.source.baseUrl, undefined);
-      assert.doesNotMatch(JSON.stringify(data), /exphuay/i, 'the console never names the data source');
+      const data = (await c.req('GET', '/receiver')).json().data;
+      assert.deepEqual([data.worker.holder, data.worker.active], ['zz-host:1:abc', true]);
+      assert.equal(data.telegram.state.connected, true);
+      assert.doesNotMatch(JSON.stringify(data), /pollInterval|historyInterval|coolingDown/i, 'nothing about the old scraper');
       await app.close();
     });
   });
 
-  test('the overview carries the worker state, and error texts never contain the source address', async () => {
+  test('the receiver page shows the Telegram reader (today, recent posts) without naming the channel', async () => {
     await withRollback(pool, async (conn) => {
-      const { app, auth, repos } = await consoleApp(conn);
+      const { app, auth, repos } = await consoleApp(conn, { TG_API_ID: '1', TG_API_HASH: 'x', TG_SOURCE_CHANNEL: 'zz_channel', TG_FILL_IN: 'false' });
       await readyUser(auth);
       await conn.query("DELETE FROM worker_leases WHERE name = 'scraper'");
-      const until = new Date(Date.now() + 3600000).toISOString();
-      await repos.leases.acquire('scraper', 'zz-host:1:abc', { ttlMs: 180000, now: new Date(), state: { source: { coolingDownUntil: until, reason: 'challenge', status: 403, streak: 2 }, recovery: null } });
-      const at = new Date();
-      await repos.jobStatus.record('poll-latest', { startedAt: at, finishedAt: at, ok: false, error: 'HTTP 500 from https://exphuay.com/result' });
-      const c = client(app);
-      await c.login('zz-admin@example.com', PASSWORD);
-      const ov = (await c.req('GET', '/overview')).json().data;
-      assert.deepEqual([ov.scraper.active, ov.scraper.source.reason, ov.scraper.source.coolingDownUntil], [true, 'challenge', until]);
-      assert.equal(ov.jobs['poll-latest'].lastError, 'HTTP 500 from /result');
-      const jobs = (await c.req('GET', '/jobs')).json().data;
-      assert.doesNotMatch(JSON.stringify(ov) + JSON.stringify(jobs), /exphuay/i);
-      await app.close();
-    });
-  });
-
-  test('the scraper page shows the Telegram reader (today, recent posts) without naming the channel', async () => {
-    await withRollback(pool, async (conn) => {
-      const { app, auth, repos } = await consoleApp(conn, { TG_API_ID: '1', TG_API_HASH: 'x', TG_SOURCE_CHANNEL: 'zz_channel' });
-      await readyUser(auth);
-      await conn.query("DELETE FROM worker_leases WHERE name = 'scraper'");
-      const telegram = { connected: true, fillIn: false, lastPostAt: new Date().toISOString(), lastError: null, handled: 2 };
+      // the worker's own mode counts (this console may run on another machine with another .env)
+      const telegram = { connected: true, fillIn: true, lastPostAt: new Date().toISOString(), lastError: null, handled: 2 };
       await repos.leases.acquire('scraper', 'zz-host:1:abc', { ttlMs: 180000, now: new Date(), state: { telegram } });
       await repos.lotteries.upsertMany([{ slug: 'zz-test-tgc', sourceId: null, code: null, nameTh: 'ทดสอบเทเลแกรม', type: 'zztest', flag: null, drawTime: '16:00', sourceUrl: null, isActive: true, sortOrder: 900 }]);
       const at = new Date();
@@ -309,8 +286,8 @@ describe('console API: scraper status', { skip: skipIfNoDb }, () => {
       await repos.telegramPosts.record({ channel: 'zz_channel', messageId: 2, postedAt: at, status: 'skipped', reason: 'ชื่อหวยไม่ชัด' });
       const c = client(app);
       await c.login('zz-admin@example.com', PASSWORD);
-      const tg = (await c.req('GET', '/jobs')).json().data.telegram;
-      assert.deepEqual([tg.configured, tg.fillIn, tg.state.connected], [true, false, true]);
+      const tg = (await c.req('GET', '/receiver')).json().data.telegram;
+      assert.deepEqual([tg.configured, tg.fillIn, tg.state.connected], [true, true, true]);
       assert.deepEqual([tg.today.read, tg.today.skipped, tg.today.total], [1, 1, 2]);
       assert.deepEqual(tg.recent.map((r) => [r.status, r.name ?? null]), [['skipped', null], ['read', 'ทดสอบเทเลแกรม']]);
       assert.doesNotMatch(JSON.stringify(tg), /zz_channel/);
@@ -318,12 +295,10 @@ describe('console API: scraper status', { skip: skipIfNoDb }, () => {
     });
   });
 
-  test('overview: results arriving through Telegram keep the status ok, fill-ins carry their origin, open mismatches are listed', async () => {
+  test('overview: freshness comes from arriving results, fill-ins carry their origin, open mismatches are listed', async () => {
     await withRollback(pool, async (conn) => {
       const { app, auth, repos } = await consoleApp(conn, { TG_API_ID: '1', TG_API_HASH: 'x', TG_SOURCE_CHANNEL: 'zz_channel' });
       await readyUser(auth);
-      const old = new Date(Date.now() - 3 * 3600000); // the main poll has been paused for 3 h
-      await repos.jobStatus.record('poll-latest', { startedAt: old, finishedAt: old, ok: true, stats: {} });
       const lot = (slug) => ({ slug, sourceId: null, code: null, nameTh: `ทดสอบ ${slug}`, type: 'zztest', flag: null, drawTime: '16:00', sourceUrl: null, isActive: true, sortOrder: 900 });
       await repos.lotteries.upsertMany([lot('zz-test-ov1'), lot('zz-test-ov2')]);
       const today = todayBangkok(new Date());
@@ -333,7 +308,8 @@ describe('console API: scraper status', { skip: skipIfNoDb }, () => {
       const c = client(app);
       await c.login('zz-admin@example.com', PASSWORD);
       const ov = (await c.req('GET', '/overview')).json().data;
-      assert.deepEqual([ov.health.status, ov.health.via], ['ok', 'results']);
+      assert.equal(ov.health.status, 'ok', 'a result just arrived');
+      assert.equal(ov.jobs, undefined, 'no scraper jobs any more');
       assert.equal(ov.today.find((r) => r.slug === 'zz-test-ov1').origin, 'telegram');
       assert.deepEqual(ov.telegramMismatches.map((m) => [m.slug, m.name, m.topNumber, m.storedTop]), [['zz-test-ov2', 'ทดสอบ zz-test-ov2', '182', '999']]);
       const hist = (await c.req('GET', '/lotteries/zz-test-ov1/results')).json().data.items;
@@ -378,13 +354,13 @@ describe('console API: result corrections', { skip: skipIfNoDb }, () => {
       const res = await c.req('POST', '/draws/zz-test-k/2026-12-30/override', { top: '605203', bottom: '01', reason: 'ตรวจกับประกาศทางการแล้ว' });
       assert.equal(res.statusCode, 200);
       const d = (await c.req('GET', '/draws/zz-test-k/2026-12-30')).json().data;
-      assert.deepEqual([d.number, d.bottom2, d.locked, d.revision, d.sourceTop], ['605203', '01', true, 2, '999999']);
+      assert.deepEqual([d.number, d.bottom2, d.locked, d.revision], ['605203', '01', true, 2]);
+      assert.equal(d.sourceTop, undefined, 'no other source to disagree with');
       assert.deepEqual(d.revisions.map((r) => [r.origin, r.oldTop, r.newTop]), [['manual', '999999', '605203']]);
-      const conflicts = (await c.req('GET', '/conflicts')).json().data.filter((x) => x.slug === 'zz-test-k');
-      assert.equal(conflicts.length, 1);
+      assert.equal((await c.req('GET', '/conflicts')).statusCode, 404);
       const ov = (await c.req('GET', '/overview')).json().data;
       assert.ok(ov.corrections.some((x) => x.slug === 'zz-test-k'));
-      assert.ok(ov.conflicts.some((x) => x.slug === 'zz-test-k'));
+      assert.equal(ov.conflicts, undefined);
       const audit = (await c.req('GET', '/audit?limit=10')).json().data.map((r) => r.action);
       assert.ok(audit.includes('draw.override'));
       const list = (await c.req('GET', '/corrections?limit=10')).json().data;
@@ -393,19 +369,18 @@ describe('console API: result corrections', { skip: skipIfNoDb }, () => {
     });
   });
 
-  test('unlock returns the draw to the source value', async () => {
+  test('a correction is undone by correcting again (there is no other source to go back to)', async () => {
     await withRollback(pool, async (conn) => {
       const { app, auth, repos } = await consoleApp(conn);
       await seed(repos);
       await readyUser(auth);
       const c = client(app);
       await c.login('zz-admin@example.com', PASSWORD);
-      await c.req('POST', '/draws/zz-test-k/2026-12-30/override', { top: '605203', bottom: '01', reason: 'ทดสอบล็อก' });
-      const res = await c.req('POST', '/draws/zz-test-k/2026-12-30/unlock', { reason: 'ต้นทางแก้ถูกแล้ว' });
-      assert.equal(res.statusCode, 200);
+      await c.req('POST', '/draws/zz-test-k/2026-12-30/override', { top: '605203', bottom: '01', reason: 'ทดสอบแก้ผล' });
+      assert.equal((await c.req('POST', '/draws/zz-test-k/2026-12-30/unlock', { reason: 'ย้อนกลับ' })).statusCode, 404);
+      await c.req('POST', '/draws/zz-test-k/2026-12-30/override', { top: '999999', bottom: '11', reason: 'ย้อนกลับเป็นเลขเดิม' });
       const d = (await c.req('GET', '/draws/zz-test-k/2026-12-30')).json().data;
-      assert.deepEqual([d.number, d.locked], ['999999', false]);
-      assert.equal((await c.req('POST', '/draws/zz-test-k/2026-12-30/unlock', { reason: 'ซ้ำ' })).statusCode, 409);
+      assert.deepEqual([d.number, d.bottom2, d.revisions.length], ['999999', '11', 2]);
       await app.close();
     });
   });

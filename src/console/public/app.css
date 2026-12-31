@@ -175,7 +175,7 @@ select.inp{padding-right:28px}
 .b-info{background:var(--info-bg);color:var(--info)}
 .row-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-items:center}
 
-/* ---------- health line (overview, scraper) ---------- */
+/* ---------- health line (overview, receiver) ---------- */
 .health{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px}
 .health .badge{font-size:13.5px;padding:4px 11px}
 .health-text{font-size:15.5px;font-weight:600;min-width:0}
@@ -358,6 +358,7 @@ dialog.modal::backdrop{background:oklch(0.23 0.012 293 / .4)}
 @media (max-width:640px){.only-wide{display:none!important}}
 @media (min-width:641px){.only-narrow{display:none!important}}
 .revs.pad{padding:4px 18px 16px}
+.post-head{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
 /* phones: badges under the date, one expander per row instead of an actions column */
 .table .show-sm{display:none}
 @media (max-width:640px){
@@ -368,10 +369,8 @@ dialog.modal::backdrop{background:oklch(0.23 0.012 293 / .4)}
 .btn.expander .icon{transition:transform .2s var(--ease)}
 .btn.expander[aria-expanded="true"] .icon{transform:rotate(90deg)}
 @media (prefers-reduced-motion:reduce){.btn.expander .icon{transition:none}}
-.table tr.is-conflict>td{background:var(--err-bg)}
-.conflicts{list-style:none;margin:4px 0 0;padding:0;display:grid;gap:10px}
-.conflicts>li{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding-top:10px;border-top:1px solid color-mix(in oklab,var(--err) 18%,transparent)}
-.conflicts>li>a{display:inline-flex;align-items:center;gap:8px;font-weight:600;color:inherit}
-.conflict-vals{display:inline-flex;flex-wrap:wrap;gap:4px 14px;color:var(--ink)}
-.conflicts .btn{margin-left:auto}
+.mismatches{list-style:none;margin:4px 0 0;padding:0;display:grid;gap:10px}
+.mismatches>li{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding-top:10px;border-top:1px solid color-mix(in oklab,var(--err) 18%,transparent)}
+.mismatches>li>a{display:inline-flex;align-items:center;gap:8px;font-weight:600;color:inherit}
+.mismatch-vals{display:inline-flex;flex-wrap:wrap;gap:4px 14px;color:var(--ink)}
 .row.fields>.field{flex:1 1 160px}

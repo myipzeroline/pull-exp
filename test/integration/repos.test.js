@@ -155,18 +155,6 @@ describe('repositories', { skip: skipIfNoDb }, () => {
     });
   });
 
-  test('history sync bookkeeping: listForHistory and markHistorySynced', async () => {
-    await withRollback(pool, async (conn) => {
-      const repos = createRepos(conn);
-      await repos.lotteries.upsertMany([lottery('zz-test-a'), lottery('zz-test-off', { isActive: false })]);
-      await repos.lotteries.markHistorySynced('zz-test-a', new Date('2026-12-30T10:00:00.000Z'));
-      const rows = (await repos.lotteries.listForHistory()).filter((r) => r.slug.startsWith('zz-test-'));
-      assert.deepEqual(rows.map((r) => r.slug).sort(), ['zz-test-a', 'zz-test-off'], 'inactive lotteries still get history');
-      assert.equal(rows.find((r) => r.slug === 'zz-test-a').historySyncedAt.toISOString(), '2026-12-30T10:00:00.000Z');
-      assert.equal(rows.find((r) => r.slug === 'zz-test-off').historySyncedAt, null);
-    });
-  });
-
   test('apiKeys: create, look up by key (hash stored, never the key), revoke by prefix', async () => {
     await withRollback(pool, async (conn) => {
       const repos = createRepos(conn);
@@ -201,20 +189,6 @@ describe('repositories', { skip: skipIfNoDb }, () => {
       const row = (await repos.apiKeys.list()).find((k) => k.id === id);
       assert.equal(row.requestCount, 5);
       assert.equal(row.lastUsedAt.toISOString(), '2026-12-30T10:00:00.000Z');
-    });
-  });
-
-  test('jobStatus.record keeps the last success when a later run fails', async () => {
-    await withRollback(pool, async (conn) => {
-      const repos = createRepos(conn);
-      const t = (s) => new Date(`2026-12-30T10:00:${s}.000Z`);
-      await repos.jobStatus.record('zz-test-job', { startedAt: t('00'), finishedAt: t('01'), ok: true, stats: { inserted: 2 } });
-      await repos.jobStatus.record('zz-test-job', { startedAt: t('10'), finishedAt: t('11'), ok: false, error: 'boom' });
-      const row = (await repos.jobStatus.all()).find((j) => j.job === 'zz-test-job');
-      assert.equal(row.lastSuccessAt.toISOString(), t('01').toISOString());
-      assert.equal(row.lastErrorAt.toISOString(), t('11').toISOString());
-      assert.equal(row.lastError, 'boom');
-      assert.deepEqual(row.lastStats, { inserted: 2 });
     });
   });
 });

@@ -1,4 +1,4 @@
-// Start/stop the Telegram collector with the scraper lease: connect, retry while it cannot, and report its state.
+// Start/stop the Telegram collector with the worker lease: connect, retry while it cannot, and report its state.
 import * as gram from './gram.js';
 import { createCardReader } from './ocr.js';
 import { createTelegramCollector } from './collector.js';

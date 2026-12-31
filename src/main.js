@@ -6,18 +6,14 @@ import { createPool } from './db/pool.js';
 import { runMigrations } from './db/migrate.js';
 import { createRepos } from './db/index.js';
 import { buildApp } from './api/app.js';
-import { createFetcher } from './source/fetcher.js';
-import { createPollLatest } from './jobs/poll-latest.js';
-import { createSyncHistory } from './jobs/sync-history.js';
-import { startScheduler } from './jobs/scheduler.js';
-import { createPollPlanner } from './jobs/poll-plan.js';
-import { SCRAPER_LEASE, publishedState } from './db/leases-repo.js';
+import { startWorker } from './jobs/worker.js';
+import { WORKER_LEASE } from './db/leases-repo.js';
 import { createTelegramReader } from './telegram/reader.js';
 import { createAuth } from './console/auth.js';
 import { createVault } from './lib/security.js';
 
 const SHUTDOWN_TIMEOUT_MS = 20000;
-// the scraping worker renews its lease every ~60 s; a crashed worker is replaced within about 3 min
+// the worker renews its lease every ~60 s; a crashed worker is replaced within about 3 min
 const LEASE_TTL_MS = 180_000;
 
 loadDotEnv();
@@ -38,7 +34,7 @@ async function main() {
   const repos = createRepos(pool);
 
   let app;
-  let scheduler;
+  let worker;
   let telegram;
 
   if (config.role !== 'worker') {
@@ -52,40 +48,19 @@ async function main() {
   }
 
   if (config.role !== 'api') {
-    const { scraper: s } = config;
-    const fetcher = createFetcher({ ...s, log: log.child({ component: 'fetcher' }) });
-    const { pause, recovery } = await publishedState(repos.leases);
-    if (pause) fetcher.restore(pause); // a pause the source asked for outlives a restart, and so does the easing back in
-    const jobLog = log.child({ component: 'jobs' });
     const holder = `${os.hostname()}:${process.pid}:${randomBytes(3).toString('hex')}`;
-    const lastHistory = (await repos.jobStatus.all()).find((j) => j.job === 'sync-history');
     // the Telegram reader runs only while this worker holds the lease: one session must never be used twice
     telegram = createTelegramReader({ config: config.telegram, repos, log: log.child({ component: 'telegram' }) });
-    scheduler = startScheduler({
-      jobs: {
-        'poll-latest': createPollLatest({ fetcher, repos, log: jobLog }),
-        'sync-history': createSyncHistory({ fetcher, repos, log: jobLog }),
-      },
-      repos,
-      log: jobLog,
-      pollIntervalMs: s.pollIntervalMs,
-      idlePollIntervalMs: s.idlePollIntervalMs,
-      historyIntervalMs: s.historyIntervalMs,
-      historyLastRunAt: lastHistory?.lastStartedAt ?? null,
-      planPoll: createPollPlanner({ repos, hotMs: s.pollIntervalMs, idleMs: s.idlePollIntervalMs }),
-      fetcherState: fetcher.state,
-      recovery,
+    worker = startWorker({
+      log: log.child({ component: 'worker' }),
       onHeldChange: (held) => (held ? telegram.start() : telegram.stop()),
       extraState: () => ({ telegram: telegram.state() }),
       lease: {
-        acquire: (state) => repos.leases.acquire(SCRAPER_LEASE, holder, { ttlMs: LEASE_TTL_MS, now: new Date(), state }),
-        release: () => repos.leases.release(SCRAPER_LEASE, holder),
+        acquire: (state) => repos.leases.acquire(WORKER_LEASE, holder, { ttlMs: LEASE_TTL_MS, now: new Date(), state }),
+        release: () => repos.leases.release(WORKER_LEASE, holder),
       },
     });
-    log.info(
-      { source: s.baseUrl, holder, pollIntervalMs: s.pollIntervalMs, idlePollIntervalMs: s.idlePollIntervalMs, historyIntervalMs: s.historyIntervalMs },
-      'scraper started: timing follows the draw schedule with random gaps; one worker per database',
-    );
+    log.info({ holder }, 'worker started: reads results from Telegram while it holds the lease (one worker per database)');
   }
 
   let shuttingDown = false;
@@ -100,7 +75,7 @@ async function main() {
     force.unref();
     try {
       await telegram?.stop();
-      await scheduler?.stop();
+      await worker?.stop();
       await app?.close();
       await pool.end();
     } catch (err) {

@@ -11,7 +11,7 @@ const LOTTERIES = [
 const CARD = (title, top, bottom) => `${title}\n3ตัวบน ${top}\n2ตัวล่าง ${bottom}\nผลรางวัลโดย example.com`;
 const post = (id, text, at = '2026-12-31T10:36:00', hasPhoto = true) => ({ id, date: bkk(at), hasPhoto, text });
 
-function fakes({ fillIn = true, stored = {} } = {}) {
+function fakes({ fillIn = true, stored = {}, now = undefined } = {}) {
   const calls = { forwarded: [], replies: [], fillIn: [], history: [], latest: [], audit: [] };
   const posts = new Map();
   const draws = new Map(Object.entries(stored));
@@ -25,7 +25,7 @@ function fakes({ fillIn = true, stored = {} } = {}) {
     async reply(id, text) { calls.replies.push({ id, text }); },
     async close() { this.closed = true; },
   };
-  const reader = { read: async (buf) => ({ text: buf.toString(), confidence: 90 }) };
+  const reader = { read: async (buf) => { const text = buf.toString(); return { text, title: text.split('\n')[0].endsWith('BAND') ? null : null, confidence: 90 }; } };
   const repos = {
     audit: { record: async (e) => { calls.audit.push(e); } },
     lotteries: { list: async () => LOTTERIES },
@@ -45,10 +45,12 @@ function fakes({ fillIn = true, stored = {} } = {}) {
       record: async (p) => { posts.set(p.messageId, p); },
       has: async (_c, id) => posts.has(id),
       lastMessageId: async () => (posts.size ? Math.max(...posts.keys()) : null),
+      unstored: async ({ since, statuses }) => [...posts.values()]
+        .filter((p) => statuses.includes(p.status) && p.postedAt >= since).map((p) => p.messageId).sort((a, b) => a - b),
     },
   };
   const timers = { setInterval: () => 1, clearInterval: () => {} };
-  const collector = createTelegramCollector({ adapter, reader, repos, log: silentLog, config: { channel: 'chan', fillIn, pollIntervalSec: 120 }, timers });
+  const collector = createTelegramCollector({ adapter, reader, repos, log: silentLog, config: { channel: 'chan', fillIn, pollIntervalSec: 120 }, timers, now });
   return { collector, adapter, calls, posts, draws };
 }
 
@@ -92,6 +94,8 @@ describe('telegram collector', () => {
     assert.match(f.posts.get(5).reason, /รูป/);
     assert.match(f.posts.get(6).reason, /ชื่อหวยไม่ชัด/);
     assert.match(f.posts.get(7).reason, /หลัก/);
+    assert.match(f.posts.get(6).ocrText, /อะไรก็ไม่รู้/, 'the OCR text of a skipped post is kept for diagnosis');
+    assert.equal(f.posts.get(5).ocrText ?? null, null);
     assert.deepEqual(f.calls.forwarded, [6, 7]);
     assert.deepEqual(f.calls.fillIn, []);
   });
@@ -142,4 +146,41 @@ describe('telegram collector', () => {
     assert.equal(again.posts.get(21).status, 'inserted');
     await again.collector.stop();
   });
+
+  test('after a restart, posts of the last 24 h that were not stored are read once more and stored when they can be now', async () => {
+    const f = fakes({ now: () => bkk('2026-12-31T12:00:00') });
+    // handled by an earlier run: only read (fill-in was off), skipped (older rules), stored, and one from two days ago
+    f.posts.set(4, { messageId: 4, postedAt: bkk('2026-12-29T10:36:00'), status: 'skipped' });
+    f.posts.set(5, { messageId: 5, postedAt: bkk('2026-12-31T10:36:00'), status: 'read' });
+    f.posts.set(6, { messageId: 6, postedAt: bkk('2026-12-31T11:01:00'), status: 'skipped' });
+    f.posts.set(7, { messageId: 7, postedAt: bkk('2026-12-31T11:02:00'), status: 'inserted' });
+    f.adapter.byIds = async (ids) => {
+      f.calls.byIds = ids;
+      return [post(5, CARD('ฮังเสิง VIP เชซ้า', '484', '80')), post(6, CARD('หุ้นฮั่งเส็ง ST เช้า', '182', '19'), '2026-12-31T11:01:00')];
+    };
+    await f.collector.start();
+    assert.deepEqual(f.calls.byIds, [5, 6]);
+    assert.deepEqual(f.calls.forwarded, [], 'they are in the group already');
+    assert.deepEqual([f.posts.get(5).status, f.posts.get(6).status], ['inserted', 'inserted']);
+    assert.deepEqual(f.calls.fillIn.map((d) => [d.slug, d.topNumber]), [['hs-vip-m', '484'], ['hs-st-m', '182']]);
+  });
+
+  test('with fill-in off a post that was only read is not read again (nothing would change)', async () => {
+    const f = fakes({ fillIn: false, now: () => bkk('2026-12-31T12:00:00') });
+    f.posts.set(5, { messageId: 5, postedAt: bkk('2026-12-31T10:36:00'), status: 'read' });
+    f.adapter.byIds = async (ids) => { f.calls.byIds = ids; return []; };
+    await f.collector.start();
+    assert.equal(f.calls.byIds, undefined);
+  });
+
+  test('a failing second read never stops the reader from following new posts', async () => {
+    const f = fakes({ now: () => bkk('2026-12-31T12:00:00') });
+    f.posts.set(6, { messageId: 6, postedAt: bkk('2026-12-31T11:01:00'), status: 'skipped' });
+    f.adapter.byIds = async () => { throw new Error('FLOOD_WAIT_30'); };
+    await f.collector.start();
+    assert.equal(f.collector.state().connected, true);
+    await f.adapter.handler(post(8, CARD('ฮังเสิง VIP เชซ้า', '484', '80')));
+    assert.equal(f.posts.get(8).status, 'inserted');
+  });
 });
+

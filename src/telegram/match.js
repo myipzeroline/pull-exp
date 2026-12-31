@@ -16,7 +16,9 @@ export function normalizeName(s) {
   let t = String(s ?? '').toLowerCase().replace(/[๐-๙]/g, (d) => String(THAI_DIGITS.indexOf(d)));
   t = t.replace(/หุ้น|หวย/g, '').replace(/ทีวี/g, 'tv').replace(/วีซ่า/g, 'visa');
   t = t.replace(MARKS, '').replace(/นคเคอ/g, 'นเคอ'); // นิคเคอิ / นิเคอิ
-  return t.replace(/[^0-9a-z\u0E00-\u0E7F]/g, '');
+  t = t.replace(/[^0-9a-z\u0E00-\u0E7F]/g, '');
+  // what OCR makes of the Latin words in the bold card font: "VIP" → "งแอ"/"งเอ" at the end, "ST" → "ร1"
+  return t.replace(/ร1/g, 'st').replace(/(?:ง?แอ|ง?เอ)$/, 'vip');
 }
 
 function levenshtein(a, b) {
@@ -45,19 +47,24 @@ function drawInstantNear(drawTime, t) {
 }
 
 /**
- * The lottery a card title names, among those drawing around the post time.
+ * The lottery a card title names, among those drawing around the post time. `titles` may hold several readings of the
+ * same title (e.g. the whole card and the title band alone): each lottery scores its best one.
  * @returns {{ slug, name, score, drawAt: Date } | { reason: string }}
  */
-export function matchLottery(title, postedAt, lotteries) {
+export function matchLottery(titles, postedAt, lotteries) {
+  const readings = (Array.isArray(titles) ? titles : [titles]).map(normalizeName).filter(Boolean);
+  const title = (Array.isArray(titles) ? titles.find(Boolean) : titles) ?? '';
   const t = postedAt.getTime();
   const candidates = lotteries
     .map((l) => ({ l, drawAt: drawInstantNear(l.drawTime, t) }))
     .filter((c) => c.drawAt !== null);
   if (!candidates.length) return { reason: 'ไม่มีหวยที่ออกผลช่วงเวลานี้' };
-  const wanted = normalizeName(title);
-  const scored = candidates.map((c) => ({ ...c, score: similarity(wanted, normalizeName(c.l.nameTh)) })).sort((a, b) => b.score - a.score);
+  const scored = candidates.map((c) => {
+    const name = normalizeName(c.l.nameTh);
+    return { ...c, score: Math.max(0, ...readings.map((r) => similarity(r, name))) };
+  }).sort((a, b) => b.score - a.score);
   const [best, second] = scored;
-  if (!wanted || best.score < MIN_SCORE || (second && best.score - second.score < MIN_MARGIN)) {
+  if (!readings.length || best.score < MIN_SCORE || (second && best.score - second.score < MIN_MARGIN)) {
     return { reason: `ชื่อหวยไม่ชัด (อ่านได้ "${title ?? ''}")` };
   }
   return { slug: best.l.slug, name: best.l.nameTh, score: best.score, drawAt: new Date(best.drawAt) };
@@ -71,26 +78,27 @@ export function toDraw(card, lottery, shape, offset, drawAt) {
   const f = card.fields ?? {};
   const topLen = shape?.topLen ?? 3;
   const bottomLen = shape?.bottomLen ?? 2;
-  const top = topLen === 3 ? f.top3 ?? (f.full?.length === 3 ? f.full : undefined) : f.full ?? f.first;
-  if (!top) return { reason: topLen === 3 ? 'อ่าน 3 ตัวบนไม่ได้' : `ไม่มีเลขเต็ม ${topLen} หลัก` };
-  if (top.length !== topLen) return { reason: `เลขบน ${top.length} หลัก ไม่ตรงกับที่หวยนี้ใช้ (${topLen} หลัก)` };
+  const drawDate = bangkokDate(drawAt.getTime() + (offset ?? 0) * DAY_MS);
+  if (card.pending) return { reason: 'ยังไม่ออกผล (การ์ดขึ้น "รอผล")' };
+  // a lottery we keep with the full number (5–6 digits) is filled with 3 ตัวบน when the card shows only that
+  const full = topLen === 3 ? undefined : f.full ?? f.first;
+  const top = full ?? f.top3 ?? (topLen === 3 && f.full?.length === 3 ? f.full : undefined);
+  if (!top) return { reason: 'อ่าน 3 ตัวบนไม่ได้' };
+  if (top.length !== (full ? topLen : 3)) return { reason: `เลขบน ${top.length} หลัก ไม่ตรงกับที่หวยนี้ใช้ (${full ? topLen : 3} หลัก)` };
   if (f.top3 && top.length > 3 && top.slice(-3) !== f.top3) return { reason: 'เลขบนกับ 3 ตัวบนไม่ตรงกัน' };
   if (f.top2 && top.slice(-2) !== f.top2) return { reason: 'เลขบนกับ 2 ตัวบนไม่ตรงกัน' };
   const bottom = f.bottom2 ?? f.last2;
   if (!bottom) return { reason: 'อ่าน 2 ตัวล่างไม่ได้' };
   if (bottom.length !== bottomLen) return { reason: `2 ตัวล่าง ${bottom.length} หลัก ไม่ตรงกับที่หวยนี้ใช้ (${bottomLen} หลัก)` };
-  return {
-    draw: {
-      slug: lottery.slug, drawDate: bangkokDate(drawAt.getTime() + (offset ?? 0) * DAY_MS),
-      drawTime: lottery.drawTime ?? null, topNumber: top, bottomNumber: bottom,
-    },
-  };
+  return { draw: { slug: lottery.slug, drawDate, drawTime: lottery.drawTime ?? null, topNumber: top, bottomNumber: bottom } };
 }
 
-/** What a reading means against what we already store. */
+/** What a reading means against what we already store (3 ตัวบน agree with a full number that ends in them). */
 export function compare(draw, stored) {
   if (!stored) return 'missing';
-  return stored.topNumber === draw.topNumber && stored.bottomNumber === draw.bottomNumber ? 'confirmed' : 'mismatch';
+  const [a, b] = [stored.topNumber ?? '', draw.topNumber ?? ''];
+  const sameTop = a.length >= b.length ? a.endsWith(b) : b.endsWith(a);
+  return sameTop && Math.min(a.length, b.length) >= 3 && stored.bottomNumber === draw.bottomNumber ? 'confirmed' : 'mismatch';
 }
 
 /**

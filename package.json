@@ -1,7 +1,7 @@
 {
   "name": "lt-api",
   "version": "1.0.0",
-  "description": "Lottery results API: scrapes exphuay.com public pages into MariaDB and serves a REST API for external websites",
+  "description": "Lottery results API: reads the result images a Telegram channel posts into MariaDB and serves a REST API for external websites",
   "private": true,
   "type": "module",
   "main": "src/main.js",
@@ -11,10 +11,8 @@
   "scripts": {
     "start": "node src/main.js",
     "migrate": "node src/db/migrate.js",
-    "backfill": "node src/cli/backfill.js",
     "key": "node src/cli/keys.js",
     "admin": "node src/cli/admin.js",
-    "smoke": "node src/cli/smoke.js",
     "shots": "node scripts/console-shots.mjs",
     "test": "node --test \"test/unit/**/*.test.js\"",
     "test:integration": "node --env-file-if-exists=.env --test --test-concurrency=1 \"test/integration/**/*.test.js\"",
@@ -32,7 +30,6 @@
     "@fastify/rate-limit": "^11.3.1",
     "@fastify/swagger": "^9.10.0",
     "@fastify/swagger-ui": "^6.1.5",
-    "acorn": "^8.19.2",
     "big-integer": "^1.6.52",
     "fastify": "^5.12.10",
     "mysql2": "^3.27.0",

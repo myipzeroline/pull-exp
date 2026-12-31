@@ -181,32 +181,6 @@ export function createDrawsRepo(db) {
       });
     },
 
-    /** Follow the source again; when it disagrees, its value is applied now. Returns { from, to } or null if not locked. */
-    async unlock(slug, drawDate, { reason = null, actor = null, now = new Date() } = {}) {
-      return withTx(async (q) => {
-        const [rows] = await q.query(
-          `SELECT top_number AS topNumber, bottom_number AS bottomNumber, locked, source_top AS sourceTop, source_bottom AS sourceBottom
-           FROM draws ${where} FOR UPDATE`,
-          [slug, drawDate],
-        );
-        const prev = rows[0];
-        if (!prev || !prev.locked) return null;
-        const from = nums(prev.topNumber, prev.bottomNumber);
-        const clear = 'locked = 0, locked_at = NULL, locked_by = NULL, locked_reason = NULL, source_top = NULL, source_bottom = NULL';
-        if (prev.sourceTop === null) {
-          await q.query(`UPDATE draws SET ${clear} ${where}`, [slug, drawDate]);
-          return { from, to: from };
-        }
-        const to = nums(prev.sourceTop, prev.sourceBottom ?? prev.bottomNumber);
-        await q.query(
-          `UPDATE draws SET top_number = ?, bottom_number = ?, revision = revision + 1, corrected_at = ?, ${clear} ${where}`,
-          [to.top, to.bottom, now, slug, drawDate],
-        );
-        await addRevision({ slug, drawDate, from, to, origin: 'unlock', actor, reason, at: now }, q);
-        return { from, to };
-      });
-    },
-
     /** Correction history, newest first; optionally for one lottery or one draw. */
     async revisions({ slug, date, page = 1, limit = 50 } = {}) {
       const conds = [];
@@ -230,15 +204,6 @@ export function createDrawsRepo(db) {
         [...params, limit, (page - 1) * limit],
       );
       return { items, total: Number(total) };
-    },
-
-    /** Locked draws whose source currently publishes different numbers. */
-    async conflictsList() {
-      const [rows] = await db.query(
-        `SELECT ${RESULT_COLUMNS} FROM draws d JOIN lotteries l ON l.slug = d.lottery_slug
-         WHERE d.locked = 1 AND d.source_top IS NOT NULL ORDER BY d.draw_date DESC, l.sort_order`,
-      );
-      return rows.map(toRow);
     },
 
     /** The most recent draw of every lottery (one row each), in source display order. */

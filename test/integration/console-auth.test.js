@@ -282,7 +282,7 @@ describe('repository additions for the console', { skip: skipIfNoDb }, () => {
       assert.equal(row.lastDrawDate, '2026-12-16');
       assert.equal(row.draws, 2);
       const counts = await repos.lotteries.counts();
-      assert.ok(counts.total >= 1 && counts.active >= 1 && typeof counts.historySynced === 'number');
+      assert.ok(counts.total >= 1 && counts.active >= 1 && typeof counts.active === 'number');
     });
   });
 });

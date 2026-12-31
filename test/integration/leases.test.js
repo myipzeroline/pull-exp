@@ -29,10 +29,12 @@ describe('worker lease', { skip: skipIfNoDb }, () => {
       assert.equal(row.holder, 'server');
       assert.deepEqual(row.state, { poll: { mode: 'idle' } });
       assert.equal(row.expiresAt.toISOString(), later(430000).toISOString());
-      await leases.release(NAME, 'laptop');
-      assert.equal((await leases.get(NAME)).holder, 'server', 'only the holder can release');
-      await leases.release(NAME, 'server');
-      assert.equal(await leases.get(NAME), null);
+      await leases.release(NAME, 'laptop', { now: later(265000) });
+      assert.equal((await leases.get(NAME)).expiresAt.toISOString(), later(430000).toISOString(), 'only the holder can release');
+      await leases.release(NAME, 'server', { now: later(266000) });
+      const released = await leases.get(NAME);
+      assert.equal(released.expiresAt.toISOString(), later(266000).toISOString(), 'released = expired now');
+      assert.deepEqual(released.state, { poll: { mode: 'idle' } }, 'what it published stays visible after it stopped');
       assert.equal(await leases.acquire(NAME, 'laptop', { ttlMs: 180000, now: later(270000) }), true, 'free again after release');
     });
   });

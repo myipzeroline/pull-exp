@@ -23,7 +23,7 @@ const DRAWS = [
 ];
 
 /** In-memory repos with the same row shapes as src/db/*. Counts calls so caching is observable. */
-function fakeRepos({ failing = false, pingFails = false, jobs, history, lastResultAt = null } = {}) {
+function fakeRepos({ failing = false, pingFails = false, history, lastResultAt = new Date(NOW.getTime() - 60000) } = {}) {
   const calls = { latestPerLottery: 0, byDate: [], addUsage: [], history: [] };
   const fail = () => { throw new Error('connect ECONNREFUSED 10.0.0.5:3306 (secret detail)'); };
   const withLottery = (d) => {
@@ -84,11 +84,6 @@ function fakeRepos({ failing = false, pingFails = false, jobs, history, lastResu
       },
       async addUsage(entries) {
         calls.addUsage.push(...entries);
-      },
-    },
-    jobStatus: {
-      async all() {
-        return jobs ?? [{ job: 'poll-latest', lastSuccessAt: new Date(NOW.getTime() - 60000), lastErrorAt: null, lastError: null, lastStats: { inserted: 1 } }];
       },
     },
     async ping() {
@@ -346,7 +341,16 @@ describe('failures and health', () => {
     assert.ok(!res.body.includes('ECONNREFUSED') && !res.body.includes('secret detail'));
   });
 
-  test('health is public and ok when the DB is up and polling is fresh', async () => {
+  test('health is degraded when no new result has arrived for over 150 minutes', async () => {
+    const quiet = await makeApp({ repos: fakeRepos({ lastResultAt: new Date(NOW.getTime() - 149 * 60000) }) });
+    assert.deepEqual([(await get(quiet.app, '/v1/health')).json().data.status, (await get(quiet.app, '/v1/health')).json().data.lastResultAgeSec], ['ok', 149 * 60]);
+    const stale = await makeApp({ repos: fakeRepos({ lastResultAt: new Date(NOW.getTime() - 151 * 60000) }) });
+    const body = (await get(stale.app, '/v1/health')).json().data;
+    assert.equal(body.status, 'degraded');
+    assert.deepEqual([body.lastPollAgeSec, body.jobs], [null, {}], 'kept for older clients, no longer used');
+  });
+
+  test('health is public and ok when the DB is up and results are fresh', async () => {
     const { app } = await makeApp();
     const res = await get(app, '/v1/health');
     assert.equal(res.statusCode, 200);
@@ -363,53 +367,13 @@ describe('failures and health', () => {
     assert.equal(res.json().data.status, 'down');
   });
 
-  test('health stays ok through a quiet gap between draws (6 min since the last poll)', async () => {
-    const quiet = [{ job: 'poll-latest', lastSuccessAt: new Date(NOW.getTime() - 6 * 60000), lastErrorAt: null, lastError: null, lastStats: null }];
-    const { app } = await makeApp({ repos: fakeRepos({ jobs: quiet }) });
-    assert.equal((await get(app, '/v1/health')).json().data.status, 'ok');
-  });
-
-  test('health is degraded when the last successful poll is older than the longest planned gap (13 min)', async () => {
-    const stale = [{ job: 'poll-latest', lastSuccessAt: new Date(NOW.getTime() - 13 * 60000), lastErrorAt: NOW, lastError: 'HTTP 503', lastStats: null }];
-    const { app } = await makeApp({ repos: fakeRepos({ jobs: stale }) });
-    const res = await get(app, '/v1/health');
-    assert.equal(res.statusCode, 200);
-    assert.equal(res.json().data.status, 'degraded');
-    assert.equal(res.json().data.jobs['poll-latest'].lastErrorAt, NOW.toISOString());
-  });
-
-  test('the public docs never name the data source; with PUBLIC_URL they point at the real address', async () => {
-    const { app } = await makeApp();
+  test('the public docs never name the channel results come from; with PUBLIC_URL they point at the real address', async () => {
+    const { app } = await makeApp({ env: { TG_SOURCE_CHANNEL: 'zz_results_channel' } });
     const doc = (await get(app, '/openapi.json')).body;
-    assert.doesNotMatch(doc, /exphuay/i);
+    assert.doesNotMatch(doc, /zz_results_channel/);
     assert.equal(JSON.parse(doc).servers, undefined, 'no server list without PUBLIC_URL');
     const { app: real } = await makeApp({ env: { PUBLIC_URL: 'https://lotto.example.com' } });
     assert.deepEqual((await get(real, '/openapi.json')).json().servers, [{ url: 'https://lotto.example.com' }]);
-  });
-
-  test('health stays ok while new results keep arriving, even when the poll is paused', async () => {
-    const stale = [{ job: 'poll-latest', lastSuccessAt: new Date(NOW.getTime() - 3 * 3600000), lastErrorAt: NOW, lastError: 'x', lastStats: null }];
-    const fresh = await makeApp({ repos: fakeRepos({ jobs: stale, lastResultAt: new Date(NOW.getTime() - 20 * 60000) }) });
-    const body = (await get(fresh.app, '/v1/health')).json().data;
-    assert.deepEqual([body.status, body.lastResultAgeSec], ['ok', 1200]);
-    const old = await makeApp({ repos: fakeRepos({ jobs: stale, lastResultAt: new Date(NOW.getTime() - 3 * 3600000) }) });
-    assert.equal((await get(old.app, '/v1/health')).json().data.status, 'degraded');
-  });
-
-  test('public health never shows error messages kept inside job stats (old rows included)', async () => {
-    const jobs = [{ job: 'sync-history', lastSuccessAt: NOW, lastErrorAt: null, lastError: null,
-      lastStats: { pages: 3, errors: [{ slug: 'x', message: 'HTTP 404 from https://source.example/backward/x' }] } }];
-    const { app } = await makeApp({ repos: fakeRepos({ jobs }) });
-    const res = await get(app, '/v1/health');
-    assert.doesNotMatch(res.body, /source\.example|HTTP 404/);
-    assert.equal(res.json().data.jobs['sync-history'].lastStats.errors, 1);
-  });
-
-  test('public health never reveals internal error messages', async () => {
-    const failing = [{ job: 'poll-latest', lastSuccessAt: null, lastErrorAt: NOW, lastError: 'connect ECONNREFUSED 10.0.0.5:3306', lastStats: null }];
-    const { app } = await makeApp({ repos: fakeRepos({ jobs: failing }) });
-    const res = await get(app, '/v1/health');
-    assert.ok(!res.body.includes('ECONNREFUSED') && !res.body.includes('10.0.0.5'), res.body);
   });
 
   test('health probes the database at most once per 5 seconds', async () => {

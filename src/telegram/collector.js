@@ -1,11 +1,13 @@
 // Result posts from a Telegram channel → forwarded into our group → read → checked → (optionally) filled in.
-import { parseCard } from './card.js';
+import { cleanTitle, parseCard } from './card.js';
 import { compare, learnDateOffsets, matchLottery, toDraw } from './match.js';
 
 const CONTEXT_TTL_MS = 3_600_000; // lotteries, number shapes and date labelling are re-read hourly
 const FIRST_START_POSTS = 30; // never imported before: only the newest posts, not the channel's whole history
 const CATCH_UP_LIMIT = 500;
 const RECHECK_POSTS = 20;
+// after a restart, posts of the last 24 h that were not stored are read once more (an update may read them now)
+const RETRY_WINDOW_MS = 24 * 3_600_000;
 
 /** "31/12/69" (Buddhist-era short year) from "2026-12-31". */
 const shortThaiDate = (ymd) => `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}/${String(Number(ymd.slice(0, 4)) + 543).slice(2)}`;
@@ -13,7 +15,7 @@ const pair = (top, bottom) => `${top} · ล่าง ${bottom}`;
 
 /**
  * @param {object} deps
- * @param {{ resolve, onPost, history, latest, download, forward, reply, close }} deps.adapter Telegram (see gram.js)
+ * @param {{ resolve, onPost, history, latest, byIds, download, forward, reply, close }} deps.adapter Telegram (see gram.js)
  * @param {{ read(buffer): Promise<{ text: string }> }} deps.reader OCR
  */
 export function createTelegramCollector({ adapter, reader, repos, log, config, timers = globalThis, now = () => new Date() }) {
@@ -36,12 +38,14 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
   async function readPost(post) {
     if (!post.hasPhoto) return { outcome: 'skipped', reason: 'ไม่มีรูปผล' };
     const c = await ctx();
-    const card = parseCard((await reader.read(await adapter.download(post))).text);
-    const m = matchLottery(card.title, post.date, c.lotteries);
-    if (m.reason) return { outcome: 'skipped', reason: m.reason, title: card.title };
+    const ocr = await reader.read(await adapter.download(post));
+    const card = parseCard(ocr.text);
+    const ocrText = ocr.text.trim().slice(0, 2000);
+    const m = matchLottery([card.title, ocr.title ? cleanTitle(ocr.title) : null], post.date, c.lotteries);
+    if (m.reason) return { outcome: 'skipped', reason: m.reason, title: card.title, ocrText };
     const lottery = c.lotteries.find((l) => l.slug === m.slug);
     const r = toDraw(card, lottery, c.shapes.get(m.slug), c.offsets.get(m.slug) ?? 0, m.drawAt);
-    if (r.reason) return { outcome: 'skipped', reason: r.reason, title: card.title, slug: m.slug, name: m.name };
+    if (r.reason) return { outcome: 'skipped', reason: r.reason, title: card.title, slug: m.slug, name: m.name, ocrText };
     const stored = await repos.draws.get(r.draw.slug, r.draw.drawDate);
     return { outcome: compare(r.draw, stored), title: card.title, slug: m.slug, name: m.name, draw: r.draw, stored };
   }
@@ -53,17 +57,18 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
       case 'read': return `[อ่านได้ ยังไม่บันทึก] ${what} (เปิดบันทึกด้วย TG_FILL_IN=true)`;
       case 'confirmed': return `[ตรงกับที่มี] ${what}`;
       case 'mismatch': return `[ไม่ตรง] ${what} แต่ในระบบเป็น ${pair(read.stored.topNumber, read.stored.bottomNumber)} (ไม่ได้แก้ของเดิม)`;
-      default: return `[ข้าม] ${read.reason}${read.title ? ` (อ่านชื่อได้ "${read.title}")` : ''}`;
+      default: return `[ข้าม] ${read.name ? `${read.name}: ` : ''}${read.reason}${!read.name && read.title ? ` (อ่านชื่อได้ "${read.title}")` : ''}`;
     }
   }
 
-  async function process(post) {
-    if (await repos.telegramPosts.has(channel, post.id)) return;
+  /** `retry`: a post handled before without storing it; it is in the group already, so it is only read again. */
+  async function process(post, { retry = false } = {}) {
+    if (!retry && await repos.telegramPosts.has(channel, post.id)) return;
     const base = { channel, messageId: post.id, postedAt: post.date };
     let forwardedId = null;
     let read;
     try {
-      if (post.hasPhoto) forwardedId = await adapter.forward(post).catch((err) => { log.warn({ err: err.message }, 'could not forward a post to the group'); return null; });
+      if (post.hasPhoto && !retry) forwardedId = await adapter.forward(post).catch((err) => { log.warn({ err: err.message }, 'could not forward a post to the group'); return null; });
       read = await readPost(post);
     } catch (err) {
       read = { outcome: 'skipped', reason: `ผิดพลาด: ${err.message}` };
@@ -76,6 +81,7 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
     await repos.telegramPosts.record({
       ...base, status, reason: read.reason ?? null, title: read.title ?? null, lotterySlug: read.slug ?? null,
       drawDate: read.draw?.drawDate ?? null, topNumber: read.draw?.topNumber ?? null, bottomNumber: read.draw?.bottomNumber ?? null,
+      ocrText: status === 'skipped' ? read.ocrText ?? null : null,
       storedTop: status === 'mismatch' ? read.stored.topNumber : null, storedBottom: status === 'mismatch' ? read.stored.bottomNumber : null,
     });
     if (forwardedId) await adapter.reply(forwardedId, replyText(status, read)).catch((err) => log.warn({ err: err.message }, 'could not reply in the group'));
@@ -97,9 +103,9 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
   }
 
   /** Handle a post once, one at a time, in arrival order. */
-  function handle(post) {
+  function handle(post, opts) {
     if (inFlight.has(post.id)) return inFlight.get(post.id);
-    const run = queue.then(() => process(post)).catch((err) => {
+    const run = queue.then(() => process(post, opts)).catch((err) => {
       state.lastError = err.message;
       log.error({ post: post.id, err: err.message }, 'telegram post handling failed');
     }).finally(() => inFlight.delete(post.id));
@@ -108,9 +114,18 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
     return run;
   }
 
-  const handleAll = async (posts) => {
-    for (const p of [...posts].sort((a, b) => a.id - b.id)) await handle(p);
+  const handleAll = async (posts, opts) => {
+    for (const p of [...posts].sort((a, b) => a.id - b.id)) await handle(p, opts);
   };
+
+  /** Read again, once, what an earlier run could not store (only read while fill-in was off, or skipped by older rules). */
+  async function retryUnstored() {
+    const statuses = config.fillIn ? ['read', 'skipped'] : ['skipped'];
+    const ids = await repos.telegramPosts.unstored({ channel, since: new Date(now().getTime() - RETRY_WINDOW_MS), statuses });
+    if (!ids.length) return;
+    log.info({ posts: ids.length }, 'reading again the recent posts that were not stored');
+    await handleAll(await adapter.byIds(ids), { retry: true });
+  }
 
   return {
     handle,
@@ -123,6 +138,9 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
       adapter.onPost((p) => handle(p));
       const last = await repos.telegramPosts.lastMessageId(channel);
       await handleAll(last === null ? await adapter.latest(FIRST_START_POSTS) : await adapter.history({ minId: last, limit: CATCH_UP_LIMIT }));
+      if (last !== null) {
+        await retryUnstored().catch((err) => log.warn({ err: err.message }, 'could not read the unstored posts again'));
+      }
       interval = timers.setInterval(() => {
         adapter.latest(RECHECK_POSTS).then(handleAll).catch((err) => {
           state.lastError = err.message;

@@ -78,9 +78,6 @@ export function loadConfig(env = process.env) {
   const corsRaw = str('CORS_ORIGINS', '*');
   const corsOrigins = corsRaw === '*' ? '*' : corsRaw.split(',').map((s) => s.trim()).filter(Boolean);
 
-  const pollIntervalMs = int('POLL_INTERVAL_SEC', 60, { min: 60, max: 3600 }) * 1000;
-  const idlePollIntervalMs = int('POLL_IDLE_MINUTES', 5, { min: 2, max: 60 }) * 60000;
-
   const config = {
     publicUrl,
     env: str('NODE_ENV', 'development'),
@@ -111,23 +108,7 @@ export function loadConfig(env = process.env) {
       // admins must turn on 2FA before they can use the console
       requireAdmin2fa: bool('REQUIRE_ADMIN_2FA', true),
     },
-    scraper: {
-      baseUrl: url('SOURCE_BASE_URL', 'https://exphuay.com'),
-      userAgent: str('SCRAPER_USER_AGENT', 'lt-api-bot/1.0'),
-      // Politeness floors: never hit the source faster than 1 req/s, and never poll /result more often than
-      // every 60 s (the source caches that page for 60 s, so faster polling only adds load).
-      minDelayMs: int('SCRAPER_MIN_DELAY_MS', 1500, { min: 1000, max: 60000 }),
-      timeoutMs: int('SCRAPER_TIMEOUT_MS', 15000, { min: 1000, max: 120000 }),
-      retries: int('SCRAPER_RETRIES', 3, { min: 0, max: 5 }),
-      // shortest gap between polls (while a result is due) and the longest (nothing due); both get random jitter
-      pollIntervalMs,
-      idlePollIntervalMs,
-      // history pages are cached by the source for 1 h, so checking for corrections more often finds nothing new
-      historyIntervalMs: int('HISTORY_INTERVAL_HOURS', 1, { min: 1, max: 168 }) * 3600000,
-      // /v1/health turns "degraded" after the longest planned gap (+5 min) without a successful poll
-      staleAfterSec: Math.round((Math.max(pollIntervalMs, idlePollIntervalMs) * 1.5) / 1000) + 300,
-    },
-    // a Telegram user account that reads a results channel (forwarded into our own group); off until set up
+    // a Telegram user account reads the results channel (forwarded into our own group); off until set up
     telegram: {
       apiId: int('TG_API_ID', 0, { min: 0, max: 2147483647 }),
       apiHash: str('TG_API_HASH') ?? null,
@@ -136,8 +117,8 @@ export function loadConfig(env = process.env) {
       // no default on purpose: which channel is read stays in .env, not in the code
       channel: str('TG_SOURCE_CHANNEL')?.replace(/^@/, '') ?? null,
       pollIntervalSec: int('TG_POLL_INTERVAL_SEC', 120, { min: 30, max: 3600 }),
-      // write results read from images only after `npm run tg:check` looked right
-      fillIn: bool('TG_FILL_IN', false),
+      // store the results read from the images (false = read and report only, e.g. while checking a new setup)
+      fillIn: bool('TG_FILL_IN', true),
     },
   };
 

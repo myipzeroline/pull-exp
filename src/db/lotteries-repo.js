@@ -1,5 +1,5 @@
 const COLUMNS = `slug, source_id AS sourceId, code, name_th AS nameTh, type, flag, draw_time AS drawTime,
-  source_url AS sourceUrl, is_active AS isActive, sort_order AS sortOrder, history_synced_at AS historySyncedAt`;
+  source_url AS sourceUrl, is_active AS isActive, sort_order AS sortOrder`;
 
 const toRow = (r) => ({ ...r, isActive: Boolean(r.isActive) });
 
@@ -58,19 +58,11 @@ export function createLotteriesRepo(db) {
       return rows.map((r) => ({ type: r.type, count: Number(r.count) }));
     },
 
-    /** Every lottery (active or not: "status:false" lotteries still draw) with its history-sync marker. */
-    async listForHistory() {
-      const [rows] = await db.query(
-        'SELECT slug, history_synced_at AS historySyncedAt FROM lotteries ORDER BY sort_order, slug',
-      );
-      return rows;
-    },
-
     /** Every lottery with its newest draw date and number of stored draws (console list). */
     async listWithStats() {
       const [rows] = await db.query(
         `SELECT l.slug, l.source_id AS sourceId, l.code, l.name_th AS nameTh, l.type, l.flag, l.draw_time AS drawTime,
-                l.source_url AS sourceUrl, l.is_active AS isActive, l.sort_order AS sortOrder, l.history_synced_at AS historySyncedAt,
+                l.source_url AS sourceUrl, l.is_active AS isActive, l.sort_order AS sortOrder,
                 MAX(d.draw_date) AS lastDrawDate, COUNT(d.id) AS draws
          FROM lotteries l LEFT JOIN draws d ON d.lottery_slug = l.slug
          GROUP BY l.slug ORDER BY l.sort_order, l.slug`,
@@ -80,13 +72,9 @@ export function createLotteriesRepo(db) {
 
     async counts() {
       const [[r]] = await db.query(
-        'SELECT COUNT(*) AS total, COALESCE(SUM(is_active), 0) AS active, COALESCE(SUM(history_synced_at IS NOT NULL), 0) AS historySynced FROM lotteries',
+        'SELECT COUNT(*) AS total, COALESCE(SUM(is_active), 0) AS active FROM lotteries',
       );
-      return { total: Number(r.total), active: Number(r.active), historySynced: Number(r.historySynced) };
-    },
-
-    async markHistorySynced(slug, at = new Date()) {
-      await db.query('UPDATE lotteries SET history_synced_at = ? WHERE slug = ?', [at, slug]);
+      return { total: Number(r.total), active: Number(r.active) };
     },
   };
 }

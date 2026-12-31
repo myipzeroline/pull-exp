@@ -1,6 +1,6 @@
 // PM2: `pm2 start ecosystem.config.cjs && pm2 save`
-// One process runs the API and the scraper (ROLE=all). To scale the API, run one `worker`
-// and several `api` processes instead — never more than one worker (it would double the scraping).
+// One process runs the API and the Telegram reader (ROLE=all). To scale the API, run one `worker`
+// and several `api` processes instead (a lease keeps the Telegram session to one worker anyway).
 module.exports = {
   apps: [
     {

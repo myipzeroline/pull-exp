@@ -85,6 +85,10 @@ export function createGramAdapter(client, { channel, group }) {
     async latest(limit = 20) {
       return (await client.getMessages(source, { limit })).map(toPost);
     },
+    /** These posts (deleted ones are left out). */
+    async byIds(ids) {
+      return (await client.getMessages(source, { ids })).filter((m) => m?.id && m.className !== 'MessageEmpty').map(toPost);
+    },
     /** Posts from `fromDate` until now, newest first. */
     async *since(fromDate) {
       for await (const m of client.iterMessages(source, {})) {

@@ -3,8 +3,8 @@
 //   SHOT_EMAIL=… SHOT_PASSWORD=… [SHOT_NEW_PASSWORD=…] [BASE=http://localhost:5111] npm run shots
 // Use a throwaway account: when 2FA is required the script turns it on (and keeps its recovery codes).
 // Writes PNGs to .impeccable/review/ and exits 1 if the page logged errors (CSP violations included).
-// The "demo" captures fill corrections, conflicts and a paused scraper with made-up data inside the browser
-// (requests answered locally): no lottery result is ever changed for the review.
+// The "demo" captures fill corrections, a reading that differs and a busy receiver with made-up data inside the
+// browser (requests answered locally): no lottery result is ever changed for the review.
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import puppeteer from 'puppeteer-core';
@@ -27,7 +27,7 @@ const PAGES = [
   ['lottery', '#/lotteries/goverment'],
   ['corrections', '#/corrections'],
   ['keys', '#/keys'],
-  ['scraper', '#/scraper'],
+  ['receiver', '#/receiver'],
   ['users', '#/users'],
   ['logs', '#/logs'],
   ['account', '#/account'],
@@ -112,17 +112,14 @@ async function signIn(page, vp, { useRecovery = false } = {}) {
 const DEMO_NOW = Date.now();
 const ago = (min) => new Date(DEMO_NOW - min * 60000).toISOString();
 const demoRevisions = [
-  { id: 3, slug: 'goverment', name: 'รัฐบาลไทย', type: 'official', flag: 'thailand', drawDate: '2026-12-16', oldTop: '605213', oldBottom: '01', newTop: '605203', newBottom: '01', origin: 'manual', actorLabel: 'admin@example.com', reason: 'ตรวจกับประกาศกองสลากแล้ว ต้นทางพิมพ์เลขผิด', at: ago(12) },
-  { id: 2, slug: 'nikkei-morning', name: 'นิเคอิ รอบเช้า', type: 'stock', flag: 'japan', drawDate: '2026-12-30', oldTop: '418', oldBottom: '72', newTop: '418', newBottom: '27', origin: 'source', actorLabel: null, reason: null, at: ago(95) },
-  { id: 1, slug: 'lao-pattana', name: 'ลาวพัฒนา', type: 'laos', flag: 'laos', drawDate: '2026-12-29', oldTop: '1234', oldBottom: '34', newTop: '4321', newBottom: '21', origin: 'unlock', actorLabel: 'admin@example.com', reason: 'ต้นทางแก้ถูกแล้ว', at: ago(60 * 26) },
-];
-const demoConflicts = [
-  { slug: 'goverment', name: 'รัฐบาลไทย', type: 'official', flag: 'thailand', drawDate: '2026-12-16', number: '605203', bottom2: '01', sourceTop: '605213', sourceBottom: '01', lockedBy: 'admin@example.com', lockedAt: ago(12), lockedReason: 'ตรวจกับประกาศกองสลากแล้ว' },
+  { id: 3, slug: 'goverment', name: 'รัฐบาลไทย', type: 'official', flag: 'thailand', drawDate: '2026-12-16', oldTop: '605213', oldBottom: '01', newTop: '605203', newBottom: '01', origin: 'manual', actorLabel: 'admin@example.com', reason: 'ตรวจกับประกาศกองสลากแล้ว เลขที่อ่านจากรูปผิด', at: ago(12) },
+  { id: 2, slug: 'nikkei-morning', name: 'นิเคอิ รอบเช้า', type: 'stock', flag: 'japan', drawDate: '2026-12-30', oldTop: '418', oldBottom: '72', newTop: '418', newBottom: '27', origin: 'manual', actorLabel: 'staff@example.com', reason: 'รูปเบลอ อ่าน 2 ตัวล่างสลับกัน', at: ago(95) },
+  { id: 1, slug: 'lao-pattana', name: 'ลาวพัฒนา', type: 'laos', flag: 'laos', drawDate: '2026-12-29', oldTop: '1234', oldBottom: '34', newTop: '4321', newBottom: '21', origin: 'manual', actorLabel: 'admin@example.com', reason: 'ตรวจกับประกาศทางการแล้ว', at: ago(60 * 26) },
 ];
 const json = (data) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(data) });
 
 /** Answer some console API requests with demo data (GETs merge into the real answer; changes never reach the server). */
-async function demoMode(page, { paused = false } = {}) {
+async function demoMode(page) {
   const cookie = (await page.cookies()).map((c) => `${c.name}=${c.value}`).join('; ');
   const real = async (url) => (await fetch(url, { headers: { cookie } })).json();
   await page.setRequestInterception(true);
@@ -131,62 +128,56 @@ async function demoMode(page, { paused = false } = {}) {
     const url = new URL(req.url());
     const path = url.pathname;
     try {
-      if (req.method() === 'POST' && /^\/admin\/api\/draws\/[^/]+\/[^/]+\/(override|unlock)$/.test(path)) return req.respond(json({ ok: true, data: null }));
+      if (req.method() === 'POST' && /^\/admin\/api\/draws\/[^/]+\/[^/]+\/override$/.test(path)) return req.respond(json({ ok: true, data: null }));
       if (req.method() !== 'GET' || !path.startsWith('/admin/api/')) return req.continue();
       if (path === '/admin/api/overview') {
         const r = await real(req.url());
-        // easing back in after a push-back (no pause right now)
-        const scraper = { ...(r.data.scraper ?? {}), active: true, source: { coolingDownUntil: null, reason: null, status: null, streak: 0 },
-          recovery: { since: ago(20), okPolls: 1, slowUntil: ago(-60 * 23) } };
-        const row = (slug, name, type, typeName, flag, drawTime, number, bottom2, origin) => ({
+        const row = (slug, name, type, typeName, flag, drawTime, number, bottom2) => ({
           slug, name, type, typeName, flag, drawDate: r.data.date, drawTime, number, top3: number.slice(-3), top2: number.slice(-2), bottom2,
-          revision: 1, correctedAt: null, updatedAt: ago(5), origin,
+          revision: 1, correctedAt: null, updatedAt: ago(5), origin: 'telegram',
         });
-        const today = r.data.today.length ? r.data.today.map((x, i) => (i === 1 ? { ...x, origin: 'telegram' } : x)) : [
-          row('hsi-vip-morning', 'ฮั่งเส็ง VIP เช้า', 'vip', 'หวยหุ้นวีไอพี', 'hongkong', '10:35', '484', '80', 'telegram'),
-          row('hsi-special-morning', 'ฮั่งเส็งพิเศษ เช้า', 'special', 'หวยหุ้นพิเศษ', 'hongkong', '10:35', '337', '55', 'telegram'),
-          row('laopatuxay', 'ลาวประตูชัย', 'laos', 'หวยลาว', 'laos', '05:45', '72421', '72', 'source'),
+        const today = r.data.today.length ? r.data.today : [
+          row('hsi-vip-morning', 'ฮั่งเส็ง VIP เช้า', 'vip', 'หวยหุ้นวีไอพี', 'hongkong', '10:35', '484', '80'),
+          row('hsi-special-morning', 'ฮั่งเส็งพิเศษ เช้า', 'special', 'หวยหุ้นพิเศษ', 'hongkong', '10:35', '337', '55'),
+          row('laopatuxay', 'ลาวประตูชัย', 'laos', 'หวยลาว', 'laos', '05:45', '421', '72'),
         ];
         const telegramMismatches = [{ slug: 'hsindex-st-morning', name: 'หุ้นฮั่งเส็ง ST เช้า', flag: 'hongkong', drawDate: '2026-12-31', postedAt: ago(26), topNumber: '182', bottomNumber: '19', storedTop: '132', storedBottom: '19' }];
-        const health = { ...r.data.health, status: 'ok', via: 'results', lastResultAt: ago(3) };
-        return req.respond(json({ ...r, data: { ...r.data, corrections: demoRevisions, conflicts: demoConflicts, scraper, today, telegramMismatches, health } }));
+        const health = { status: 'ok', lastResultAt: ago(3), lastResultAgeSec: 180 };
+        const worker = { holder: 'server-01:4123:a1b2c3', active: true, expiresAt: ago(-3), updatedAt: ago(0.5) };
+        const telegram = { configured: true, fillIn: true, state: { configured: true, connected: true, fillIn: true, lastPostAt: ago(1), lastError: null, handled: 41 } };
+        return req.respond(json({ ...r, data: { ...r.data, corrections: demoRevisions, today, telegramMismatches, health, worker, telegram } }));
       }
       if (path === '/admin/api/corrections') return req.respond(json({ ok: true, data: demoRevisions, meta: { page: 1, limit: 50, total: 3, totalPages: 1 } }));
-      if (path === '/admin/api/conflicts') return req.respond(json({ ok: true, data: demoConflicts }));
       if (path === '/admin/api/lotteries/goverment/results') {
         const r = await real(req.url());
         const items = r.data.items.map((d, i) => (i === 0
-          ? { ...d, number: '605203', top3: '203', top2: '03', revision: 2, locked: true, lockedBy: 'admin@example.com', lockedReason: 'ตรวจกับประกาศกองสลากแล้ว', sourceTop: '605213', sourceBottom: d.bottom2 }
-          : i === 1 ? { ...d, origin: 'telegram' } : i === 2 ? { ...d, revision: 2 } : d));
+          ? { ...d, number: '605203', top3: '203', top2: '03', revision: 2, locked: true, lockedBy: 'admin@example.com', lockedReason: 'ตรวจกับประกาศกองสลากแล้ว' }
+          : i === 2 ? { ...d, locked: true, lockedBy: 'staff@example.com', lockedReason: 'ตรวจแล้วถูกต้อง' } : d));
         return req.respond(json({ ...r, data: { ...r.data, items } }));
       }
       if (/^\/admin\/api\/draws\/goverment\//.test(path)) {
         return req.respond(json({ ok: true, data: {
           drawDate: path.split('/').pop(), number: '605203', bottom2: '01', locked: true, lockedBy: 'admin@example.com', lockedAt: ago(12),
-          lockedReason: 'ตรวจกับประกาศกองสลากแล้ว', sourceTop: '605213', sourceBottom: '01',
-          revisions: [demoRevisions[0], { ...demoRevisions[0], id: 0, origin: 'source', oldTop: '605203', newTop: '605213', actorLabel: null, reason: null, at: ago(40) }],
+          lockedReason: 'ตรวจกับประกาศกองสลากแล้ว',
+          revisions: [demoRevisions[0]],
         } }));
       }
-      if (path === '/admin/api/jobs') {
+      if (path === '/admin/api/receiver') {
         const r = await real(req.url());
-        const scraper = {
-          holder: 'server-01:4123:a1b2c3', active: true, expiresAt: ago(-3), updatedAt: ago(0.5),
-          poll: { mode: 'due', due: 3, nextAt: ago(-1.2), nextDrawAt: ago(-14) },
-          history: { nextAt: ago(-38), running: false },
-          source: paused ? { coolingDownUntil: ago(-25), reason: 'rate_limited', status: 429, streak: 1 } : { coolingDownUntil: null, reason: null, status: null, streak: 0 },
-        };
+        const worker = { holder: 'server-01:4123:a1b2c3', active: true, expiresAt: ago(-3), updatedAt: ago(0.5) };
         const telegram = {
-          configured: true, fillIn: false,
-          state: { configured: true, connected: true, fillIn: false, lastPostAt: ago(1), lastError: null, handled: 41 },
-          today: { inserted: 0, confirmed: 31, read: 6, mismatch: 1, skipped: 3, total: 41, lastPostAt: ago(1) },
+          configured: true, fillIn: true,
+          state: { configured: true, connected: true, fillIn: true, lastPostAt: ago(1), lastError: null, handled: 41 },
+          today: { inserted: 34, confirmed: 3, read: 0, mismatch: 1, skipped: 3, total: 41, lastPostAt: ago(1) },
           recent: [
-            { postedAt: ago(1), status: 'read', name: 'ฮั่งเส็ง VIP เช้า', drawDate: '2026-12-31', topNumber: '484', bottomNumber: '80' },
-            { postedAt: ago(2), status: 'confirmed', name: 'ฮั่งเส็งพิเศษ เช้า', drawDate: '2026-12-31', topNumber: '337', bottomNumber: '55' },
+            { postedAt: ago(1), status: 'inserted', name: 'ฮั่งเส็ง VIP เช้า', drawDate: '2026-12-31', topNumber: '484', bottomNumber: '80' },
+            { postedAt: ago(2), status: 'inserted', name: 'ลาวประตูชัย', drawDate: '2026-12-31', topNumber: '421', bottomNumber: '72' },
+            { postedAt: ago(9), status: 'confirmed', name: 'ฮั่งเส็งพิเศษ เช้า', drawDate: '2026-12-31', topNumber: '337', bottomNumber: '55' },
             { postedAt: ago(26), status: 'mismatch', name: 'หุ้นฮั่งเส็ง ST เช้า', drawDate: '2026-12-31', topNumber: '182', bottomNumber: '19', storedTop: '132', storedBottom: '19' },
             { postedAt: ago(40), status: 'skipped', name: null, reason: 'ชื่อหวยไม่ชัด (อ่านได้ "ฮ่ังเส็ง V เช้า")' },
           ],
         };
-        return req.respond(json({ ...r, data: { ...r.data, scraper, telegram } }));
+        return req.respond(json({ ...r, data: { health: { status: 'ok', lastResultAt: ago(1), lastResultAgeSec: 60 }, worker, telegram } }));
       }
       return req.continue();
     } catch (err) {
@@ -231,7 +222,7 @@ try {
       await page.evaluate((hh) => { location.hash = hh; }, hash);
       await page.waitForSelector('.page h1');
       await settle(page);
-      await shot(page, `${vp}-${name}`, { full: vp === 'desktop' && ['overview', 'lottery', 'scraper'].includes(name) });
+      await shot(page, `${vp}-${name}`, { full: vp === 'desktop' && ['overview', 'lottery', 'receiver'].includes(name) });
       if (name === 'overview') await page.screenshot({ path: `${OUT}/${vp}.png` }); // the primary surface's first viewport
       if (vp === 'mobile' && ['overview', 'lotteries', 'lottery'].includes(name)) await shotScrolled(page, `${vp}-${name}-scrolled`, 700);
     }
@@ -266,12 +257,12 @@ try {
     demo.on('console', (m) => { if (m.type() === 'error') errors.push(`[${vp} demo] console: ${m.text()}`); });
     demo.on('pageerror', (e) => errors.push(`[${vp} demo] page: ${e.message}`));
     await demo.goto(`${BASE}/admin#/`, { waitUntil: 'networkidle0' });
-    await demoMode(demo, { paused: true });
-    for (const [name, hash] of [['overview', '#/'], ['corrections', '#/corrections'], ['lottery', '#/lotteries/goverment'], ['scraper', '#/scraper']]) {
+    await demoMode(demo);
+    for (const [name, hash] of [['overview', '#/'], ['corrections', '#/corrections'], ['lottery', '#/lotteries/goverment'], ['receiver', '#/receiver']]) {
       await demo.evaluate((hh) => { location.hash = hh; location.reload(); }, hash);
       await demo.waitForSelector('.page h1');
       await settle(demo);
-      await shot(demo, `${vp}-demo-${name}`, { full: vp === 'desktop' || name === 'scraper' });
+      await shot(demo, `${vp}-demo-${name}`, { full: vp === 'desktop' || name === 'receiver' });
     }
     // lottery page: open a draw's history inline, then the correction dialogs (answered locally)
     await demo.evaluate(() => { location.hash = '#/lotteries/goverment'; });
@@ -302,13 +293,9 @@ try {
     await demo.type('dialog.modal[open] textarea[name=reason]', 'ตรวจกับประกาศทางการแล้ว');
     await shot(demo, `${vp}-demo-override`);
     await demo.click('dialog.modal[open] button[type=submit]');
-    await demo.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('ล็อกผลแล้ว')), { timeout: 10000 });
+    await demo.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('บันทึกผลแล้ว')), { timeout: 10000 });
     await settle(demo);
-    await clickAction(1);
-    await demo.waitForSelector('dialog.modal[open] textarea[name=reason]');
-    await shot(demo, `${vp}-demo-unlock`);
-    await demo.keyboard.press('Escape');
-    console.log('  ✓ demo: corrections, conflicts, locked rows, history, override + unlock dialogs, paused scraper');
+    console.log('  ✓ demo: corrections, a differing reading, corrected rows, history, the override dialog, a busy receiver');
     await demo.close();
 
     if (vp === 'desktop') {

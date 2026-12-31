@@ -37,6 +37,20 @@ describe('telegram storage', { skip: skipIfNoDb }, () => {
     });
   });
 
+  test('unstored: posts since a time that were only read or skipped, oldest first', async () => {
+    await withRollback(pool, async (conn) => {
+      const { telegramPosts } = createRepos(conn);
+      const t = (min) => new Date(Date.UTC(2026, 11, 31, 3, min));
+      await telegramPosts.record({ channel: CH, messageId: 12, postedAt: t(12), status: 'skipped', reason: 'x' });
+      await telegramPosts.record({ channel: CH, messageId: 11, postedAt: t(11), status: 'read' });
+      await telegramPosts.record({ channel: CH, messageId: 13, postedAt: t(13), status: 'inserted' });
+      await telegramPosts.record({ channel: CH, messageId: 9, postedAt: t(1), status: 'skipped' });
+      await telegramPosts.record({ channel: 'zz_other', messageId: 14, postedAt: t(14), status: 'read' });
+      assert.deepEqual(await telegramPosts.unstored({ channel: CH, since: t(5), statuses: ['read', 'skipped'] }), [11, 12]);
+      assert.deepEqual(await telegramPosts.unstored({ channel: CH, since: t(5), statuses: ['skipped'] }), [12]);
+    });
+  });
+
   test('fillIn inserts only a missing draw, without a source timestamp, and never overwrites', async () => {
     await withRollback(pool, async (conn) => {
       const repos = createRepos(conn);

@@ -117,28 +117,11 @@ describe('result corrections', { skip: skipIfNoDb }, () => {
     });
   });
 
-  test('unlock applies the source value again when it still disagrees', async () => {
-    await withRollback(pool, async (conn) => {
-      const { lotteries, draws } = createRepos(conn);
-      await lotteries.upsertMany([lottery]);
-      await draws.upsertMany([draw('100000', '10')]);
-      await draws.override('zz-test-c', '2026-12-30', { top: '200000', bottom: '20', reason: 'ทดสอบล็อก', actor: ADMIN });
-      const res = await draws.unlock('zz-test-c', '2026-12-30', { reason: 'ต้นทางถูกแล้ว', actor: ADMIN });
-      assert.deepEqual(res.to, { top: '100000', bottom: '10' });
-      const row = await draws.get('zz-test-c', '2026-12-30');
-      assert.deepEqual([row.topNumber, row.locked, row.revision, row.sourceTop], ['100000', false, 3, null]);
-      const { items } = await draws.revisions({ slug: 'zz-test-c', date: '2026-12-30' });
-      assert.deepEqual(items.map((i) => i.origin), ['unlock', 'manual'], 'newest first');
-      assert.equal(items[1].reason, 'ทดสอบล็อก');
-      assert.equal(items[1].actorLabel, 'zz-admin@example.com');
-    });
-  });
-
   test('an override of a missing draw creates it, locked', async () => {
     await withRollback(pool, async (conn) => {
       const { lotteries, draws } = createRepos(conn);
       await lotteries.upsertMany([lottery]);
-      const res = await draws.override('zz-test-c', '2026-12-29', { top: '445566', bottom: '77', reason: 'ต้นทางไม่ลงผล', actor: ADMIN });
+      const res = await draws.override('zz-test-c', '2026-12-29', { top: '445566', bottom: '77', reason: 'ไม่มีผลเข้ามา', actor: ADMIN });
       assert.equal(res.from, null);
       const row = await draws.get('zz-test-c', '2026-12-29');
       assert.deepEqual([row.topNumber, row.locked, row.revision], ['445566', true, 1]);
@@ -156,8 +139,6 @@ describe('result corrections', { skip: skipIfNoDb }, () => {
       assert.ok(items[0].correctedAt instanceof Date);
       const latest = (await draws.latestPerLottery({ type: 'zztest' }))[0];
       assert.equal(latest.revision, 2);
-      const conflicts = (await draws.conflictsList()).filter((c) => c.slug === 'zz-test-c');
-      assert.deepEqual(conflicts.map((c) => [c.topNumber, c.sourceTop]), [['124', '123']]);
       const recent = (await draws.revisions({ page: 1, limit: 50 })).items.filter((i) => i.slug === 'zz-test-c');
       assert.equal(recent[0].nameTh, 'ทดสอบแก้ผล');
     });

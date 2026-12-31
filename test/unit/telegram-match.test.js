@@ -27,6 +27,26 @@ test('matches OCR titles to our lotteries within the draw window', () => {
   assert.equal(matchLottery('หุ้น นิเคอิเช้า', bkk('2026-12-31T09:31:00'), L).slug, 'nk-m');
 });
 
+test('two readings of the title: the clearer one wins; common VIP/ST misreads are understood', () => {
+  const lots = [
+    { slug: 'kr-vip', nameTh: 'เกาหลี VIP', drawTime: '12:35' },
+    { slug: 'kr-sp', nameTh: 'เกาหลีพิเศษ', drawTime: '12:35' },
+    { slug: 'nk-st-pm', nameTh: 'หุ้นนิเคอิ ST บ่าย', drawTime: '13:00' },
+    { slug: 'nk-vip-pm', nameTh: 'นิคเคอิ VIP บ่าย', drawTime: '13:25' },
+    { slug: 'tw-vip', nameTh: 'ไต้หวัน VIP', drawTime: '11:35' },
+    { slug: 'tw-sp', nameTh: 'ไต้หวันพิเศษ', drawTime: '11:45' },
+    { slug: 'tw', nameTh: 'ไต้หวัน', drawTime: '12:40' },
+    { slug: 'jp-vip', nameTh: 'เจแปน ล็อตโต้ VIP', drawTime: '13:30' },
+    { slug: 'jp', nameTh: 'เจแปน ล็อตโต้', drawTime: '13:30' },
+  ];
+  // real OCR readings of the full card and of the title band
+  assert.equal(matchLottery(['หุ้น เกาหล VIP', 'HU LANKA VIP'], bkk('2026-12-31T12:37:00'), lots).slug, 'kr-vip');
+  assert.equal(matchLottery(['หุ้นนิเคอิ ร1 บ่าย', 'หุ้นนิเคอิ ST บ่าย'], bkk('2026-12-31T13:00:30'), lots).slug, 'nk-st-pm');
+  assert.equal(matchLottery(['ไต้หวัน งแอ', 'Hu ไต้หวัน แอ'], bkk('2026-12-31T11:36:00'), lots).slug, 'tw-vip');
+  assert.equal(matchLottery(['เจแปน ล็อต3ตโต้ งเอ', 'เจแปน ล็อตโต้ VIP'], bkk('2026-12-31T13:31:00'), lots).slug, 'jp-vip');
+  assert.equal(matchLottery(['เจแปน ล็อตโต้', null], bkk('2026-12-31T13:31:00'), lots).slug, 'jp', 'the plain one stays plain');
+});
+
 test('refuses when unsure: no lottery draws then, or two names are about as close', () => {
   assert.match(matchLottery('ฮังเสิง VIP เชซ้า', bkk('2026-12-31T15:00:00'), L).reason, /ช่วงเวลา/);
   assert.match(matchLottery('ฮั่งเส็ง VI เช้า', bkk('2026-12-31T10:41:00'), L).reason, /ชื่อหวยไม่ชัด/, 'VIP vs VISA too close');
@@ -47,7 +67,9 @@ test('toDraw: shape-checked numbers and the labelled draw date', () => {
   assert.equal(toDraw({ fields: { full: '07214', top3: '214', bottom2: '07' } }, lot, { topLen: 5, bottomLen: 2 }, 0, drawAt).draw.topNumber, '07214');
   assert.equal(toDraw({ fields: { top3: '484', bottom2: '80' } }, L[6], { topLen: 3, bottomLen: 2 }, -1, bkk('2026-12-31T00:30:00')).draw.drawDate, '2026-12-30', 'previous-date labelling');
   assert.match(toDraw({ fields: { top3: '48', bottom2: '80' } }, lot, { topLen: 3, bottomLen: 2 }, 0, drawAt).reason, /หลัก/);
-  assert.match(toDraw({ fields: { top3: '214', bottom2: '07' } }, lot, { topLen: 5, bottomLen: 2 }, 0, drawAt).reason, /เลขเต็ม/, 'a 5-digit lottery needs the full number');
+  const three = toDraw({ fields: { top3: '214', bottom2: '07' } }, lot, { topLen: 5, bottomLen: 2 }, 0, drawAt);
+  assert.deepEqual([three.draw.topNumber, three.draw.bottomNumber], ['214', '07'], 'a card with only 3 ตัวบน fills a 5-digit lottery with those 3');
+  assert.match(toDraw({ fields: { bottom2: '15' }, pending: true }, lot, { topLen: 3, bottomLen: 2 }, 0, drawAt).reason, /รอผล/);
   assert.match(toDraw({ fields: { full: '07214', top3: '215', bottom2: '07' } }, lot, { topLen: 5, bottomLen: 2 }, 0, drawAt).reason, /ไม่ตรงกัน/, 'full and top3 must agree');
   assert.match(toDraw({ fields: { top3: '484' } }, lot, { topLen: 3, bottomLen: 2 }, 0, drawAt).reason, /2 ตัวล่าง/);
   assert.equal(toDraw({ fields: { first: '605203', last2: '01' } }, lot, { topLen: 6, bottomLen: 2 }, 0, drawAt).draw.topNumber, '605203');
@@ -58,6 +80,10 @@ test('compare with what we already have', () => {
   assert.equal(compare(d, null), 'missing');
   assert.equal(compare(d, { topNumber: '484', bottomNumber: '80' }), 'confirmed');
   assert.equal(compare(d, { topNumber: '485', bottomNumber: '80' }), 'mismatch');
+  assert.equal(compare(d, { topNumber: '07484', bottomNumber: '80' }), 'confirmed', 'a stored full number ending in the 3 read digits agrees');
+  assert.equal(compare(d, { topNumber: '07485', bottomNumber: '80' }), 'mismatch');
+  assert.equal(compare({ topNumber: '07484', bottomNumber: '80' }, { topNumber: '484', bottomNumber: '80' }), 'confirmed', 'and the other way round');
+  assert.equal(compare({ topNumber: '07484', bottomNumber: '81' }, { topNumber: '484', bottomNumber: '80' }), 'mismatch');
 });
 
 test('learnDateOffsets: previous-date labelling only where most draws show it', () => {

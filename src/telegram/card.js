@@ -17,10 +17,10 @@ const CREDIT = /ผลรางวัลโดย|\.com\b/;
 const THAI = /[\u0E01-\u0E2E]/;
 
 /** Drop decorations OCR reads before the name (e.g. "Hu", "y |") up to the first Thai letter. */
-const cleanTitle = (line) => line.replace(/^(?:[A-Za-z]{1,3}\b|[|\-–—:;.,'"`’”“•◇]+|\s)+(?=[\u0E00-\u0E7F])/, '').trim();
+export const cleanTitle = (line) => line.replace(/^(?:[A-Za-z]{1,3}\b|[|\-–—:;.,'"`’”“•◇]+|\s)+(?=[\u0E00-\u0E7F])/, '').trim();
 
 /**
- * @returns {{ title: string|null, fields: { full?, top3?, top2?, bottom2?, first?, last2? }, date: string|null }}
+ * @returns {{ title: string|null, fields: { full?, top3?, top2?, bottom2?, first?, last2? }, date: string|null, pending: boolean }}
  */
 export function parseCard(text) {
   const lines = arabic(String(text ?? '')).split('\n').map((l) => l.trim()).filter(Boolean);
@@ -57,5 +57,5 @@ export function parseCard(text) {
     const ymd = `${1957 + Number(d[3])}-${d[2].padStart(2, '0')}-${d[1].padStart(2, '0')}`; // พ.ศ. 25yy → ค.ศ.
     if (isValidDateString(ymd)) date = ymd;
   }
-  return { title, fields, date };
+  return { title, fields, date, pending: /รอผล/.test(String(text ?? '')) };
 }

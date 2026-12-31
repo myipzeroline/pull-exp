@@ -52,13 +52,6 @@ test('keys: no command prints usage and exits 0', () => {
   assert.match(output, /npm run key -- create --name/);
 });
 
-test('backfill: a mistyped option prints the problem and usage, not a stack trace', () => {
-  const { status, output } = runCli('src/cli/backfill.js', ['--bogus']);
-  assert.equal(status, 1);
-  assert.match(output, /Unknown option '--bogus'/);
-  assert.match(output, /npm run backfill/);
-  assert.ok(!hasStackTrace(output), output);
-});
 
 test('migrate: missing database settings are explained without a stack trace', () => {
   const { status, output } = runCli('src/db/migrate.js', []);

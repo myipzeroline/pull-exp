@@ -8,13 +8,13 @@ export function createTelegramPostsRepo(db) {
     /** Insert or update the outcome for one post. */
     async record(p) {
       const v = [p.channel, p.messageId, p.postedAt, p.status, p.reason ?? null, p.title ?? null, p.lotterySlug ?? null, p.drawDate ?? null,
-        p.topNumber ?? null, p.bottomNumber ?? null, p.storedTop ?? null, p.storedBottom ?? null];
+        p.topNumber ?? null, p.bottomNumber ?? null, p.storedTop ?? null, p.storedBottom ?? null, p.ocrText ?? null];
       await db.query(
-        `INSERT INTO telegram_posts (channel, message_id, posted_at, status, reason, title, lottery_slug, draw_date, top_number, bottom_number, stored_top, stored_bottom)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO telegram_posts (channel, message_id, posted_at, status, reason, title, lottery_slug, draw_date, top_number, bottom_number, stored_top, stored_bottom, ocr_text)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE posted_at = VALUES(posted_at), status = VALUES(status), reason = VALUES(reason), title = VALUES(title),
            lottery_slug = VALUES(lottery_slug), draw_date = VALUES(draw_date), top_number = VALUES(top_number), bottom_number = VALUES(bottom_number),
-           stored_top = VALUES(stored_top), stored_bottom = VALUES(stored_bottom)`,
+           stored_top = VALUES(stored_top), stored_bottom = VALUES(stored_bottom), ocr_text = VALUES(ocr_text)`,
         v,
       );
     },
@@ -22,6 +22,15 @@ export function createTelegramPostsRepo(db) {
     async has(channel, messageId) {
       const [rows] = await db.query('SELECT 1 FROM telegram_posts WHERE channel = ? AND message_id = ?', [channel, messageId]);
       return rows.length > 0;
+    },
+
+    /** Ids of posts since `since` whose outcome is one of `statuses` (e.g. only read or skipped), oldest first. */
+    async unstored({ channel, since, statuses, limit = 200 }) {
+      const [rows] = await db.query(
+        `SELECT message_id AS id FROM telegram_posts WHERE channel = ? AND posted_at >= ? AND status IN (?) ORDER BY message_id LIMIT ?`,
+        [channel, since, statuses, limit],
+      );
+      return rows.map((r) => Number(r.id));
     },
 
     async lastMessageId(channel) {

@@ -3,16 +3,15 @@ import { ApiError } from '../api/errors.js';
 import { drawToJson, lotteryToJson, resultToJson, typeName } from '../api/serializers.js';
 import { isValidDateString, todayBangkok } from '../lib/time.js';
 import { safeEqual } from '../lib/security.js';
-import { SCRAPER_LEASE } from '../db/leases-repo.js';
-import { compactStats } from '../jobs/stats.js';
+import { WORKER_LEASE } from '../db/leases-repo.js';
 import { freshness } from '../lib/freshness.js';
-import { SLUG_RE } from '../source/exphuay-parse.js';
+import { SLUG_PATTERN } from '../api/schemas.js';
 
 const LOGIN_PER_MIN = 10;
 const PREFIX = '/admin/api';
 
 const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'integer', minimum: 1 } } };
-const slugParams = { type: 'object', required: ['slug'], properties: { slug: { type: 'string', pattern: SLUG_RE.source } } };
+const slugParams = { type: 'object', required: ['slug'], properties: { slug: { type: 'string', pattern: SLUG_PATTERN } } };
 const pageQuery = (maxLimit = 100, defLimit = 30) => ({
   type: 'object',
   properties: { page: { type: 'integer', minimum: 1, maximum: 100000, default: 1 }, limit: { type: 'integer', minimum: 1, maximum: maxLimit, default: defLimit } },
@@ -21,17 +20,17 @@ const body = (properties, required = []) => ({ type: 'object', additionalPropert
 const drawParams = {
   type: 'object',
   required: ['slug', 'date'],
-  properties: { slug: { type: 'string', pattern: SLUG_RE.source }, date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' } },
+  properties: { slug: { type: 'string', pattern: SLUG_PATTERN }, date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' } },
 };
 const reasonField = { type: 'string', minLength: 3, maxLength: 500 };
 const RECENT_CORRECTION_DAYS = 7;
 const origins = { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 300 } };
 const rpm = { type: ['integer', 'null'], minimum: 1, maximum: 100000 };
 
-/** A draw as the console shows it: the public fields plus who locked it and what the source says. */
-/** A draw with where it came from (console only: 'source' | 'telegram' | 'manual'). */
+/** A draw with where it came from (console only: 'source' = stored before Telegram | 'telegram' | 'manual'). */
 const withOrigin = (json, d) => ({ ...json, origin: d.origin ?? 'source' });
 
+/** A draw as the console shows it: the public fields plus who corrected it and why. */
 const drawDetailJson = (d) => ({
   ...drawToJson(d),
   origin: d.origin ?? 'source',
@@ -39,20 +38,12 @@ const drawDetailJson = (d) => ({
   lockedAt: d.lockedAt ?? null,
   lockedBy: d.lockedBy ?? null,
   lockedReason: d.lockedReason ?? null,
-  sourceTop: d.sourceTop ?? null,
-  sourceBottom: d.sourceBottom ?? null,
 });
 
 const revisionToJson = (r) => ({
   id: Number(r.id), slug: r.slug, name: r.nameTh, type: r.type, flag: r.flag ?? null, drawDate: r.drawDate,
   oldTop: r.oldTop, oldBottom: r.oldBottom, newTop: r.newTop, newBottom: r.newBottom,
   origin: r.origin, actorLabel: r.actorLabel ?? null, reason: r.reason ?? null, at: r.at,
-});
-
-const conflictToJson = (d) => ({
-  slug: d.slug, name: d.nameTh, type: d.type, flag: d.flag ?? null, drawDate: d.drawDate,
-  number: d.topNumber, bottom2: d.bottomNumber, sourceTop: d.sourceTop, sourceBottom: d.sourceBottom,
-  lockedBy: d.lockedBy ?? null, lockedAt: d.lockedAt ?? null, lockedReason: d.lockedReason ?? null,
 });
 
 const keyToJson = (k) => ({
@@ -144,26 +135,23 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
   });
   const actor = (req) => ({ id: req.user.id, email: req.user.email });
 
-  // the console never names the data source: drop its address from anything recorded by the jobs
-  const sourceOrigin = config.scraper.baseUrl;
-  const sourceHost = new URL(sourceOrigin).host;
-  const scrub = (value) => JSON.parse(JSON.stringify(value ?? null).replaceAll(sourceOrigin, '').replaceAll(sourceHost, 'source'));
   const tg = config.telegram;
   const tgConfigured = Boolean(tg.apiId && tg.apiHash && tg.channel);
+  /** Whether results get stored: the worker's own mode (it may run with another .env), else this server's. */
+  const fillInOf = (lease) => lease?.state?.telegram?.fillIn ?? tg.fillIn;
   /** The Telegram reader: what the worker reports, today's outcomes and the latest posts (never the channel name). */
   const telegramView = async (lease) => {
-    if (!tg.channel) return { configured: false, fillIn: tg.fillIn, state: lease?.state?.telegram ?? null, today: null, recent: [] };
+    if (!tg.channel) return { configured: false, fillIn: fillInOf(lease), state: lease?.state?.telegram ?? null, today: null, recent: [] };
     const since = new Date(`${todayBangkok(now())}T00:00:00+07:00`);
     const [today, recent] = await Promise.all([
       repos.telegramPosts.summary({ channel: tg.channel, since }), repos.telegramPosts.recent({ channel: tg.channel, limit: 10 }),
     ]);
-    const view = { configured: tgConfigured, fillIn: tg.fillIn, state: lease?.state?.telegram ?? null, today, recent: recent.map(({ channel, ...r }) => r) };
+    const view = { configured: tgConfigured, fillIn: fillInOf(lease), state: lease?.state?.telegram ?? null, today, recent: recent.map(({ channel, ...r }) => r) };
     return JSON.parse(JSON.stringify(view).replaceAll(tg.channel, 'channel'));
   };
-  const jobsView = (jobs) => scrub(jobs.map((j) => ({ ...j, lastStats: compactStats(j.lastStats) })));
-  /** Which worker fetches and what it is doing (published by its heartbeat), or null. */
-  const scraperView = (lease) => (lease
-    ? scrub({ holder: lease.holder, active: new Date(lease.expiresAt) > now(), expiresAt: lease.expiresAt, updatedAt: lease.updatedAt, ...lease.state })
+  /** Which worker reads Telegram (its heartbeat renews the lease), or null when none ever ran. */
+  const workerView = (lease) => (lease
+    ? { holder: lease.holder, active: new Date(lease.expiresAt) > now(), expiresAt: lease.expiresAt, updatedAt: lease.updatedAt }
     : null);
 
   // ---------- sign in / out ----------
@@ -237,27 +225,24 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
   route('GET', '/overview', authed(), async () => {
     const date = todayBangkok(now());
     const dayAgo = new Date(now().getTime() - 86_400_000);
-    const [counts, rawJobs, draws, today, keys, recent, conflicts, lease, lastResultAt, tgMismatches] = await Promise.all([
-      repos.lotteries.counts(), repos.jobStatus.all(), repos.draws.count(), repos.draws.byDate(date), repos.apiKeys.list(),
-      repos.draws.revisions({ page: 1, limit: 10 }), repos.draws.conflictsList(), repos.leases.get(SCRAPER_LEASE),
+    const [counts, draws, today, keys, recent, lease, lastResultAt, tgMismatches] = await Promise.all([
+      repos.lotteries.counts(), repos.draws.count(), repos.draws.byDate(date), repos.apiKeys.list(),
+      repos.draws.revisions({ page: 1, limit: 10 }), repos.leases.get(WORKER_LEASE),
       repos.draws.latestResultAt({ since: todayBangkok(dayAgo) }),
       tg.channel ? repos.telegramPosts.openMismatches({ channel: tg.channel, since: dayAgo }) : [],
     ]);
-    const jobs = jobsView(rawJobs);
     const since = now().getTime() - RECENT_CORRECTION_DAYS * 86_400_000;
-    const byJob = Object.fromEntries(jobs.map((j) => [j.job, j]));
-    const lastPollAt = byJob['poll-latest']?.lastSuccessAt ?? null;
-    const fresh = freshness({ lastPollAt, lastResultAt, staleAfterSec: config.scraper.staleAfterSec, now: now() });
+    const fresh = freshness({ lastResultAt, now: now() });
     return {
       ok: true,
       data: {
         date,
-        // ok while the poll works, or while results keep arriving another way (via: 'results', e.g. Telegram)
-        health: { status: fresh.status, via: fresh.via, lastPollAt, lastPollAgeSec: fresh.lastPollAgeSec, lastResultAt, lastResultAgeSec: fresh.lastResultAgeSec },
-        jobs: byJob,
-        scraper: scraperView(lease),
+        // ok while new results keep arriving (the newest one within 150 min)
+        health: { status: fresh.status, lastResultAt, lastResultAgeSec: fresh.lastResultAgeSec },
+        worker: workerView(lease),
+        telegram: { configured: tgConfigured, fillIn: fillInOf(lease), state: lease?.state?.telegram ?? null },
         counts: {
-          lotteries: counts.total, active: counts.active, historySynced: counts.historySynced, draws, today: today.length,
+          lotteries: counts.total, active: counts.active, draws, today: today.length,
           keysActive: keys.filter((k) => k.isActive).length,
           requests: keys.reduce((sum, k) => sum + k.requestCount, 0),
         },
@@ -267,7 +252,6 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
           topNumber: m.topNumber, bottomNumber: m.bottomNumber, storedTop: m.storedTop, storedBottom: m.storedBottom,
         })),
         corrections: recent.items.filter((r) => new Date(r.at).getTime() >= since).map(revisionToJson),
-        conflicts: conflicts.map(conflictToJson),
       },
     };
   });
@@ -286,7 +270,7 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
     const rows = await repos.lotteries.listWithStats();
     return {
       ok: true,
-      data: rows.map((l) => ({ ...lotteryToJson(l), lastDrawDate: l.lastDrawDate ?? null, draws: l.draws, historySynced: Boolean(l.historySyncedAt) })),
+      data: rows.map((l) => ({ ...lotteryToJson(l), lastDrawDate: l.lastDrawDate ?? null, draws: l.draws })),
     };
   });
 
@@ -294,7 +278,7 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
     const lottery = await repos.lotteries.get(req.params.slug);
     if (!lottery) throw new ApiError(404, 'not_found', 'ไม่พบหวยนี้');
     const latest = await repos.draws.latestFor(lottery.slug);
-    return { ok: true, data: { ...lotteryToJson(lottery), historySynced: Boolean(lottery.historySyncedAt), latest: latest ? drawToJson(latest) : null } };
+    return { ok: true, data: { ...lotteryToJson(lottery), latest: latest ? drawToJson(latest) : null } };
   });
 
   route('GET', '/lotteries/:slug/results', { ...authed(), schema: { params: slugParams, querystring: pageQuery(100, 30) } }, async (req) => {
@@ -323,14 +307,12 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
 
   route('GET', '/corrections', {
     ...authed(),
-    schema: { querystring: { ...pageQuery(100, 50), properties: { ...pageQuery(100, 50).properties, slug: { type: 'string', pattern: SLUG_RE.source } } } },
+    schema: { querystring: { ...pageQuery(100, 50), properties: { ...pageQuery(100, 50).properties, slug: { type: 'string', pattern: SLUG_PATTERN } } } },
   }, async (req) => {
     const { page, limit, slug } = req.query;
     const { items, total } = await repos.draws.revisions({ slug, page, limit });
     return { ok: true, data: items.map(revisionToJson), meta: { page, limit, total, totalPages: Math.ceil(total / limit) } };
   });
-
-  route('GET', '/conflicts', authed(), async () => ({ ok: true, data: (await repos.draws.conflictsList()).map(conflictToJson) }));
 
   route('GET', '/draws/:slug/:date', { ...authed(), schema: { params: drawParams } }, async (req) => {
     if (!isValidDateString(req.params.date)) throw new ApiError(400, 'INVALID_REQUEST', 'วันที่ไม่ถูกต้อง (YYYY-MM-DD)');
@@ -339,7 +321,7 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
     return { ok: true, data: detail };
   });
 
-  // set the right numbers and lock them: the scraper never overwrites a locked draw
+  // set the right numbers (the old ones and the reason go to the change history); Telegram never overwrites a result
   route('POST', '/draws/:slug/:date/override', {
     ...authed(admin),
     schema: {
@@ -359,36 +341,16 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
     return { ok: true, data: await drawDetail(slug, date) };
   });
 
-  // follow the source again (its current value is applied at once)
-  route('POST', '/draws/:slug/:date/unlock', {
-    ...authed(admin),
-    schema: { params: drawParams, body: body({ reason: reasonField }, ['reason']) },
-  }, async (req) => {
-    const { slug, date } = req.params;
-    if (!isValidDateString(date)) throw new ApiError(400, 'INVALID_REQUEST', 'วันที่ไม่ถูกต้อง (YYYY-MM-DD)');
-    const reason = reasonOf(req);
-    const r = await repos.draws.unlock(slug, date, { reason, actor: actor(req), now: now() });
-    if (!r) throw new ApiError(409, 'not_locked', 'ผลงวดนี้ไม่ได้ล็อกอยู่');
-    await repos.audit.record({ actor: actor(req), action: 'draw.unlock', target: `${slug} ${date}`, details: { from: r.from, to: r.to, reason }, ip: req.ip });
-    return { ok: true, data: await drawDetail(slug, date) };
-  });
-
-  route('GET', '/jobs', authed(), async () => {
-    const [jobs, counts, lease] = await Promise.all([repos.jobStatus.all(), repos.lotteries.counts(), repos.leases.get(SCRAPER_LEASE)]);
+  route('GET', '/receiver', authed(), async () => {
+    const dayAgo = new Date(now().getTime() - 86_400_000);
+    const [lease, lastResultAt] = await Promise.all([repos.leases.get(WORKER_LEASE), repos.draws.latestResultAt({ since: todayBangkok(dayAgo) })]);
+    const fresh = freshness({ lastResultAt, now: now() });
     return {
       ok: true,
       data: {
-        jobs: jobsView(jobs),
-        counts,
-        scraper: scraperView(lease),
+        health: { status: fresh.status, lastResultAt, lastResultAgeSec: fresh.lastResultAgeSec },
+        worker: workerView(lease),
         telegram: await telegramView(lease),
-        // timing only: the console never names the data source
-        source: {
-          pollIntervalSec: config.scraper.pollIntervalMs / 1000,
-          idlePollIntervalSec: config.scraper.idlePollIntervalMs / 1000,
-          historyIntervalHours: config.scraper.historyIntervalMs / 3_600_000,
-          staleAfterSec: config.scraper.staleAfterSec,
-        },
       },
     };
   });

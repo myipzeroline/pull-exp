@@ -30,7 +30,7 @@ await runCli(async () => {
       console.log(`สร้างกลุ่ม "${group.title}" แล้ว`);
     }
     const invite = await client.invoke(new Api.messages.ExportChatInvite({ peer: groupPeer(group) }));
-    console.log(`เข้าช่องต้นทางแล้ว · กลุ่ม "${group.title}" พร้อมใช้`);
+    console.log(`เข้าช่องผลหวยแล้ว · กลุ่ม "${group.title}" พร้อมใช้`);
     console.log(`ลิงก์เชิญทีมเข้ากลุ่ม: ${invite.link}`);
     console.log('ขั้นต่อไป: npm run tg:check -- --days 3   (อ่านย้อนหลังเทียบกับผลที่มี ก่อนเปิด TG_FILL_IN)');
   } finally {

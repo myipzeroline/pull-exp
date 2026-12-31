@@ -1,5 +1,8 @@
-/** The lease the scraping worker holds (one per database). */
-export const SCRAPER_LEASE = 'scraper';
+/**
+ * The lease the worker holds (one per database): only its holder runs the Telegram reader. The row keeps its old
+ * name so a process on older code and one on newer code can never both hold a Telegram session during a deploy.
+ */
+export const WORKER_LEASE = 'scraper';
 
 /** @param {{ query: Function }} db mysql2 pool or connection */
 export function createLeasesRepo(db) {
@@ -20,9 +23,9 @@ export function createLeasesRepo(db) {
       return ins.affectedRows > 0;
     },
 
-    /** Give the lease up (only its holder can). */
-    async release(name, holder) {
-      await db.query('DELETE FROM worker_leases WHERE name = ? AND holder = ?', [name, holder]);
+    /** Give the lease up (only its holder can): it expires now, so another worker can take it at once; what it published stays visible. */
+    async release(name, holder, { now = new Date() } = {}) {
+      await db.query('UPDATE worker_leases SET expires_at = ? WHERE name = ? AND holder = ?', [now, name, holder]);
     },
 
     async get(name) {
@@ -40,29 +43,4 @@ export function createLeasesRepo(db) {
       return { ...rows[0], state };
     },
   };
-}
-
-/**
- * What the last scraping worker published, for a restart or a backfill to keep honoring:
- * - pause: the source asked us to stop until then (null if not);
- * - recovery: still easing back in after a push-back (published, or derived from a pause or a block streak).
- */
-export async function publishedState(leases, { now = Date.now() } = {}) {
-  const state = (await leases.get(SCRAPER_LEASE).catch(() => null))?.state ?? null;
-  const source = state?.source ?? null;
-  const until = Date.parse(source?.coolingDownUntil ?? '');
-  const pause = Number.isFinite(until)
-    ? { coolingDownUntil: until, reason: source.reason ?? null, status: source.status ?? null, streak: source.streak ?? 0 }
-    : null;
-  let recovery = state?.recovery ?? null;
-  if (!recovery && (pause || (source?.streak ?? 0) > 0)) {
-    const since = pause ? until : now;
-    recovery = { since: new Date(since).toISOString(), okPolls: 0, slowUntil: new Date(since + 24 * 3_600_000).toISOString() };
-  }
-  return { pause, recovery };
-}
-
-/** The pause the last scraping worker published, or null. */
-export async function publishedPause(leases) {
-  return (await publishedState(leases)).pause;
 }

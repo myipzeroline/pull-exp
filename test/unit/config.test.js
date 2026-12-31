@@ -15,14 +15,7 @@ test('applies documented defaults when only DB vars are set', () => {
   assert.equal(c.api.requireApiKey, true);
   assert.equal(c.api.rateLimitPerMin, 120);
   assert.equal(c.api.corsOrigins, '*');
-  assert.equal(c.scraper.baseUrl, 'https://exphuay.com');
-  assert.equal(c.scraper.minDelayMs, 1500);
-  assert.equal(c.scraper.timeoutMs, 15000);
-  assert.equal(c.scraper.retries, 3);
-  assert.equal(c.scraper.pollIntervalMs, 60000);
-  assert.equal(c.scraper.idlePollIntervalMs, 300000);
-  assert.equal(c.scraper.historyIntervalMs, 3600000);
-  assert.equal(c.scraper.staleAfterSec, 750, 'health tolerates the longest idle gap (5 min × 1.5) + 5 min');
+  assert.equal(c.scraper, undefined, 'results come from Telegram only');
   assert.ok(Object.isFrozen(c) && Object.isFrozen(c.db));
 });
 
@@ -47,13 +40,6 @@ test('parses booleans and keeps the password byte-for-byte', () => {
   assert.equal(c.api.requireApiKey, false);
   assert.equal(c.trustProxy, true);
   assert.equal(c.db.password, ' a+b&c ');
-});
-
-test('refuses impolite scraping settings below the floors', () => {
-  assert.throws(() => loadConfig({ ...DB_ENV, POLL_INTERVAL_SEC: '5' }), /POLL_INTERVAL_SEC/);
-  assert.throws(() => loadConfig({ ...DB_ENV, POLL_INTERVAL_SEC: '30' }), /POLL_INTERVAL_SEC/, 'the source caches /result for 60 s');
-  assert.throws(() => loadConfig({ ...DB_ENV, POLL_IDLE_MINUTES: '1' }), /POLL_IDLE_MINUTES/);
-  assert.throws(() => loadConfig({ ...DB_ENV, SCRAPER_MIN_DELAY_MS: '100' }), /SCRAPER_MIN_DELAY_MS/);
 });
 
 test('the console is off until CONSOLE_SECRET is set, then uses safe defaults', () => {
@@ -86,7 +72,7 @@ test('telegram: off until configured; the channel name has no default (it stays 
   const t = loadConfig({ ...DB_ENV }).telegram;
   assert.deepEqual(t, {
     apiId: 0, apiHash: null, sessionFile: 'data/telegram.session', stateFile: 'data/telegram.json',
-    channel: null, pollIntervalSec: 120, fillIn: false,
+    channel: null, pollIntervalSec: 120, fillIn: true,
   });
   const on = loadConfig({ ...DB_ENV, TG_API_ID: '12345', TG_API_HASH: 'abc', TG_SOURCE_CHANNEL: '@some_channel', TG_FILL_IN: 'true' }).telegram;
   assert.deepEqual([on.apiId, on.apiHash, on.channel, on.fillIn], [12345, 'abc', 'some_channel', true]);
