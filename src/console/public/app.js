@@ -417,11 +417,46 @@ function healthLine(lastPollAt, status) {
   return h('div', { class: 'health' }, badge(ok ? 'ok' : 'wait', ok ? 'ทำงานปกติ' : 'ข้อมูลอาจไม่อัปเดต'), h('span', { class: 'health-text', text }));
 }
 
-/** The newest error of a job, when it is newer than its last success. */
+const PAUSE_REASON = {
+  rate_limited: 'เว็บต้นทางแจ้งว่าเรียกถี่เกินไป (HTTP 429)',
+  forbidden: 'เว็บต้นทางปฏิเสธการเข้าถึง (HTTP 403)',
+  challenge: 'เว็บต้นทางขึ้นหน้าตรวจสอบบอท (Cloudflare)',
+  unavailable: 'เว็บต้นทางขอให้กลับมาทีหลัง (HTTP 503)',
+};
+const PUSHBACK_RE = /^Source asked us to back off \((\w+), HTTP (\d+)\); paused until (\S+)$/;
+
+/** The newest error of a job, when it is newer than its last success (a push-back reads as Thai, Bangkok time). */
 function openError(job) {
   if (!job?.lastErrorAt) return null;
   if (job.lastSuccessAt && new Date(job.lastSuccessAt) > new Date(job.lastErrorAt)) return null;
+  const m = PUSHBACK_RE.exec(job.lastError ?? '');
+  if (m) {
+    return h('p', { class: 'callout err' }, `ข้อผิดพลาดล่าสุด ${dateTimeTh(job.lastErrorAt)}: `,
+      h('span', { text: `${PAUSE_REASON[m[1]] ?? `เว็บต้นทางขอให้หยุดพัก (HTTP ${m[2]})`} ระบบหยุดดึงถึง ${dateTimeTh(m[3])}` }));
+  }
   return h('p', { class: 'callout err' }, `ข้อผิดพลาดล่าสุด ${dateTimeTh(job.lastErrorAt)}: `, h('span', { class: 'mono', text: job.lastError ?? '' }));
+}
+
+/** The source asked us to stop: until when, why, and that nothing needs doing. */
+function pauseCallout(source) {
+  const until = source?.coolingDownUntil;
+  if (!until || new Date(until) <= new Date()) return null;
+  return h('div', { class: 'callout err' },
+    h('strong', { text: `หยุดดึงชั่วคราวถึง ${dateTimeTh(until)} (${inTime(until)})` }),
+    h('span', { text: `${PAUSE_REASON[source.reason] ?? 'เว็บต้นทางขอให้หยุดพัก'} ระบบจะไม่ส่งคำขอเลยจนพ้นเวลานี้ แล้วลองใหม่เอง ไม่ต้องทำอะไร ถ้าเกิดซ้ำ ระบบจะพักนานขึ้นทีละเท่าตัว (สูงสุด 6 ชั่วโมง)` }),
+    h('span', { text: 'ผลที่มีอยู่แล้วยังเรียกผ่าน API ได้ตามปกติ แต่ผลใหม่จะเข้าหลังพ้นช่วงพัก' }));
+}
+
+/** Easing back in after a push-back: polls first, history less often for a day. */
+function recoveryNote(recovery) {
+  if (!recovery) return null;
+  const pollsLeft = Math.max(0, 3 - (recovery.okPolls ?? 0));
+  return h('div', { class: 'callout' },
+    h('strong', { text: 'กำลังกลับมาดึงแบบค่อยเป็นค่อยไป หลังเว็บต้นทางขอให้พัก' }),
+    h('span', { text: [
+      pollsLeft ? `ตอนนี้ดึงเฉพาะหน้าผลก่อน (ผ่านแล้ว ${int(recovery.okPolls ?? 0)} จาก 3 รอบ) ยังไม่ตรวจผลย้อนหลัง` : 'หน้าผลกลับมาดึงได้ปกติแล้ว',
+      `ตรวจผลย้อนหลังห่างขึ้นเป็นราวทุก 3 ชั่วโมงถึง ${dateTimeTh(recovery.slowUntil)}`,
+    ].join(' · ') }));
 }
 
 // ---------- corrections: shared pieces ----------
@@ -541,7 +576,7 @@ function overviewPage(ctx) {
       first = false;
       healthSlot.replaceChildren(...nodes(
         healthLine(data.health.lastPollAt, data.health.status),
-        openError(data.jobs['poll-latest']),
+        pauseCallout(data.scraper?.source) ?? [openError(data.jobs['poll-latest']), recoveryNote(data.scraper?.recovery)],
         h('div', { class: 'facts' },
           fact('ผลวันนี้', `${int(data.counts.today)} หวย`),
           fact('ประวัติย้อนหลังครบ', `${int(data.counts.historySynced)}/${int(data.counts.lotteries)} หวย`),
@@ -946,12 +981,6 @@ function keysPage(ctx) {
 const POLL_STATS = (st) => (st ? `พบ ${int(st.draws)} ผล · ใหม่ ${int(st.inserted)}${st.corrected ? ` · ต้นทางแก้ผล ${int(st.corrected)}` : ''}${st.skipped ? ` · ยังไม่ครบ (ข้าม) ${int(st.skipped)}` : ''}` : '–');
 const HISTORY_STATS = (st) => (st ? `${int(st.lotteries)} หวย · ${int(st.pages)} หน้า · ผลใหม่ ${int(st.inserted)} · ต้นทางแก้ผล ${int(st.corrected ?? 0)} · ผิดพลาด ${int(st.errors?.length ?? st.errors ?? 0)}` : '–');
 
-const PAUSE_REASON = {
-  rate_limited: 'เว็บต้นทางแจ้งว่าเรียกถี่เกินไป (HTTP 429)',
-  forbidden: 'เว็บต้นทางปฏิเสธการเข้าถึง (HTTP 403)',
-  challenge: 'เว็บต้นทางขึ้นหน้าตรวจสอบบอท (Cloudflare)',
-  unavailable: 'เว็บต้นทางขอให้กลับมาทีหลัง (HTTP 503)',
-};
 
 /** Who fetches from the source right now and what it is doing (published by the worker's heartbeat). */
 function workerState(sc, source, lastPollAgeSec) {
@@ -965,15 +994,13 @@ function workerState(sc, source, lastPollAgeSec) {
       h('strong', { text: 'ตอนนี้ไม่มีเครื่องไหนดึงข้อมูล' }),
       h('span', { text: sc ? `เครื่องล่าสุด (${sc.holder}) หายไปตั้งแต่ ${dateTimeTh(sc.updatedAt)} ตรวจว่า server ยังทำงานอยู่ (ROLE=all หรือ worker)` : 'เปิด server ด้วย ROLE=all หรือ ROLE=worker เพื่อเริ่มดึงผล' }));
   }
-  const pausedUntil = sc.source?.coolingDownUntil;
-  const paused = pausedUntil && new Date(pausedUntil) > new Date();
+  const pause = pauseCallout(sc.source);
+  const paused = pause !== null;
   const mode = sc.poll?.mode === 'due'
     ? badge('info', `รอผล ${int(sc.poll.due)} หวย · ดึงทุก 60–90 วินาที`)
     : badge('ok', 'ไม่มีหวยรอผล · รอถึงเวลาออกผลถัดไป');
   return nodes(
-    paused ? h('div', { class: 'callout err' },
-      h('strong', { text: `หยุดดึงชั่วคราวถึง ${dateTimeTh(pausedUntil)}` }),
-      h('span', { text: `${PAUSE_REASON[sc.source.reason] ?? 'เว็บต้นทางขอให้หยุดพัก'} ระบบจะไม่ส่งคำขอเลยจนพ้นเวลานี้ แล้วลองใหม่เอง ไม่ต้องทำอะไร ถ้าเกิดซ้ำ ระบบจะพักนานขึ้นทีละเท่าตัว (สูงสุด 6 ชั่วโมง)` })) : null,
+    pause ?? recoveryNote(sc.recovery),
     kvList([
       ['เครื่องที่ดึงข้อมูล', h('span', { class: 'mono', text: sc.holder })],
       ['ตอนนี้', paused ? badge('err', 'หยุดพักตามที่ต้นทางขอ') : mode],

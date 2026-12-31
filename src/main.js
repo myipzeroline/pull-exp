@@ -11,7 +11,7 @@ import { createPollLatest } from './jobs/poll-latest.js';
 import { createSyncHistory } from './jobs/sync-history.js';
 import { startScheduler } from './jobs/scheduler.js';
 import { createPollPlanner } from './jobs/poll-plan.js';
-import { SCRAPER_LEASE, publishedPause } from './db/leases-repo.js';
+import { SCRAPER_LEASE, publishedState } from './db/leases-repo.js';
 import { createAuth } from './console/auth.js';
 import { createVault } from './lib/security.js';
 
@@ -52,8 +52,8 @@ async function main() {
   if (config.role !== 'api') {
     const { scraper: s } = config;
     const fetcher = createFetcher({ ...s, log: log.child({ component: 'fetcher' }) });
-    const pause = await publishedPause(repos.leases);
-    if (pause) fetcher.restore(pause); // a pause the source asked for outlives a restart
+    const { pause, recovery } = await publishedState(repos.leases);
+    if (pause) fetcher.restore(pause); // a pause the source asked for outlives a restart, and so does the easing back in
     const jobLog = log.child({ component: 'jobs' });
     const holder = `${os.hostname()}:${process.pid}:${randomBytes(3).toString('hex')}`;
     const lastHistory = (await repos.jobStatus.all()).find((j) => j.job === 'sync-history');
@@ -70,6 +70,7 @@ async function main() {
       historyLastRunAt: lastHistory?.lastStartedAt ?? null,
       planPoll: createPollPlanner({ repos, hotMs: s.pollIntervalMs, idleMs: s.idlePollIntervalMs }),
       fetcherState: fetcher.state,
+      recovery,
       lease: {
         acquire: (state) => repos.leases.acquire(SCRAPER_LEASE, holder, { ttlMs: LEASE_TTL_MS, now: new Date(), state }),
         release: () => repos.leases.release(SCRAPER_LEASE, holder),

@@ -13,7 +13,8 @@ const abortableSleep = (ms, signal) => delay(ms, undefined, { signal }).catch(()
  * One lottery failing never stops the others — except when the source pushes back: then the whole run stops.
  */
 export function createSyncHistory({ fetcher, repos, log, sleep = abortableSleep, random = Math.random }) {
-  return async function syncHistory({ slugs, maxPages = Infinity, signal, onProgress } = {}) {
+  return async function syncHistory({ slugs, maxPages = Infinity, signal, onProgress, gentle = false } = {}) {
+    const pace = gentle ? 3 : 1; // after the source pushed back: three times the pause between lotteries
     const all = await repos.lotteries.listForHistory();
     const targets = slugs ? all.filter((l) => slugs.includes(l.slug)) : all;
     const stats = { lotteries: 0, pages: 0, inserted: 0, updated: 0, corrected: 0, errors: [] };
@@ -21,7 +22,7 @@ export function createSyncHistory({ fetcher, repos, log, sleep = abortableSleep,
     for (const [i, { slug, historySyncedAt }] of targets.entries()) {
       if (signal?.aborted) break;
       if (i > 0) {
-        await sleep(GAP_MS[0] + random() * (GAP_MS[1] - GAP_MS[0]), signal);
+        await sleep((GAP_MS[0] + random() * (GAP_MS[1] - GAP_MS[0])) * pace, signal);
         if (signal?.aborted) break;
       }
       stats.lotteries += 1;

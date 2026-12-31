@@ -135,7 +135,10 @@ async function demoMode(page, { paused = false } = {}) {
       if (req.method() !== 'GET' || !path.startsWith('/admin/api/')) return req.continue();
       if (path === '/admin/api/overview') {
         const r = await real(req.url());
-        return req.respond(json({ ...r, data: { ...r.data, corrections: demoRevisions, conflicts: demoConflicts } }));
+        // easing back in after a push-back (no pause right now)
+        const scraper = { ...(r.data.scraper ?? {}), active: true, source: { coolingDownUntil: null, reason: null, status: null, streak: 0 },
+          recovery: { since: ago(20), okPolls: 1, slowUntil: ago(-60 * 23) } };
+        return req.respond(json({ ...r, data: { ...r.data, corrections: demoRevisions, conflicts: demoConflicts, scraper } }));
       }
       if (path === '/admin/api/corrections') return req.respond(json({ ok: true, data: demoRevisions, meta: { page: 1, limit: 50, total: 3, totalPages: 1 } }));
       if (path === '/admin/api/conflicts') return req.respond(json({ ok: true, data: demoConflicts }));

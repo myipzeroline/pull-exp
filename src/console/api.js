@@ -4,6 +4,7 @@ import { drawToJson, lotteryToJson, resultToJson, typeName } from '../api/serial
 import { isValidDateString, todayBangkok } from '../lib/time.js';
 import { safeEqual } from '../lib/security.js';
 import { SCRAPER_LEASE } from '../db/leases-repo.js';
+import { compactStats } from '../jobs/stats.js';
 import { SLUG_RE } from '../source/exphuay-parse.js';
 
 const LOGIN_PER_MIN = 10;
@@ -138,6 +139,16 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
   });
   const actor = (req) => ({ id: req.user.id, email: req.user.email });
 
+  // the console never names the data source: drop its address from anything recorded by the jobs
+  const sourceOrigin = config.scraper.baseUrl;
+  const sourceHost = new URL(sourceOrigin).host;
+  const scrub = (value) => JSON.parse(JSON.stringify(value ?? null).replaceAll(sourceOrigin, '').replaceAll(sourceHost, 'source'));
+  const jobsView = (jobs) => scrub(jobs.map((j) => ({ ...j, lastStats: compactStats(j.lastStats) })));
+  /** Which worker fetches and what it is doing (published by its heartbeat), or null. */
+  const scraperView = (lease) => (lease
+    ? scrub({ holder: lease.holder, active: new Date(lease.expiresAt) > now(), expiresAt: lease.expiresAt, updatedAt: lease.updatedAt, ...lease.state })
+    : null);
+
   // ---------- sign in / out ----------
 
   route('POST', '/login', {
@@ -208,10 +219,11 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
 
   route('GET', '/overview', authed(), async () => {
     const date = todayBangkok(now());
-    const [counts, jobs, draws, today, keys, recent, conflicts] = await Promise.all([
+    const [counts, rawJobs, draws, today, keys, recent, conflicts, lease] = await Promise.all([
       repos.lotteries.counts(), repos.jobStatus.all(), repos.draws.count(), repos.draws.byDate(date), repos.apiKeys.list(),
-      repos.draws.revisions({ page: 1, limit: 10 }), repos.draws.conflictsList(),
+      repos.draws.revisions({ page: 1, limit: 10 }), repos.draws.conflictsList(), repos.leases.get(SCRAPER_LEASE),
     ]);
+    const jobs = jobsView(rawJobs);
     const since = now().getTime() - RECENT_CORRECTION_DAYS * 86_400_000;
     const byJob = Object.fromEntries(jobs.map((j) => [j.job, j]));
     const lastPollAt = byJob['poll-latest']?.lastSuccessAt ?? null;
@@ -222,6 +234,7 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
         date,
         health: { status: lastPollAgeSec === null || lastPollAgeSec > config.scraper.staleAfterSec ? 'degraded' : 'ok', lastPollAt, lastPollAgeSec },
         jobs: byJob,
+        scraper: scraperView(lease),
         counts: {
           lotteries: counts.total, active: counts.active, historySynced: counts.historySynced, draws, today: today.length,
           keysActive: keys.filter((k) => k.isActive).length,
@@ -340,12 +353,9 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
     return {
       ok: true,
       data: {
-        jobs,
+        jobs: jobsView(jobs),
         counts,
-        // which worker fetches from the source and what it is doing (published by its heartbeat)
-        scraper: lease
-          ? { holder: lease.holder, active: new Date(lease.expiresAt) > now(), expiresAt: lease.expiresAt, updatedAt: lease.updatedAt, ...lease.state }
-          : null,
+        scraper: scraperView(lease),
         // timing only: the console never names the data source
         source: {
           pollIntervalSec: config.scraper.pollIntervalMs / 1000,

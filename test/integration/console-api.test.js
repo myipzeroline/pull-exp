@@ -275,6 +275,26 @@ describe('console API: scraper status', { skip: skipIfNoDb }, () => {
     });
   });
 
+  test('the overview carries the worker state, and error texts never contain the source address', async () => {
+    await withRollback(pool, async (conn) => {
+      const { app, auth, repos } = await consoleApp(conn);
+      await readyUser(auth);
+      await conn.query("DELETE FROM worker_leases WHERE name = 'scraper'");
+      const until = new Date(Date.now() + 3600000).toISOString();
+      await repos.leases.acquire('scraper', 'zz-host:1:abc', { ttlMs: 180000, now: new Date(), state: { source: { coolingDownUntil: until, reason: 'challenge', status: 403, streak: 2 }, recovery: null } });
+      const at = new Date();
+      await repos.jobStatus.record('poll-latest', { startedAt: at, finishedAt: at, ok: false, error: 'HTTP 500 from https://exphuay.com/result' });
+      const c = client(app);
+      await c.login('zz-admin@example.com', PASSWORD);
+      const ov = (await c.req('GET', '/overview')).json().data;
+      assert.deepEqual([ov.scraper.active, ov.scraper.source.reason, ov.scraper.source.coolingDownUntil], [true, 'challenge', until]);
+      assert.equal(ov.jobs['poll-latest'].lastError, 'HTTP 500 from /result');
+      const jobs = (await c.req('GET', '/jobs')).json().data;
+      assert.doesNotMatch(JSON.stringify(ov) + JSON.stringify(jobs), /exphuay/i);
+      await app.close();
+    });
+  });
+
   test('/me tells the console the public address for API examples', async () => {
     await withRollback(pool, async (conn) => {
       const { app, auth } = await consoleApp(conn, { PUBLIC_URL: 'https://lotto.example.com' });

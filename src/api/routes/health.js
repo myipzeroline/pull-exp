@@ -1,3 +1,5 @@
+import { compactStats } from '../../jobs/stats.js';
+
 // Health is public and unthrottled: probe the DB at most this often, outages included.
 const PROBE_TTL_MS = 5000;
 
@@ -37,7 +39,7 @@ export default async function healthRoutes(app, { config, repos, cache, now, ver
       await repos.ping();
       const jobs = {};
       for (const j of await repos.jobStatus.all()) {
-        jobs[j.job] = { lastSuccessAt: j.lastSuccessAt, lastErrorAt: j.lastErrorAt, lastStats: j.lastStats };
+        jobs[j.job] = { lastSuccessAt: j.lastSuccessAt, lastErrorAt: j.lastErrorAt, lastStats: compactStats(j.lastStats) };
       }
       return { db: 'up', jobs };
     } catch {

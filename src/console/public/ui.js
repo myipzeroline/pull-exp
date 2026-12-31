@@ -73,14 +73,19 @@ export function ago(iso) {
   return dateTimeTh(iso);
 }
 
-/** "อีก 40 วินาที" / "อีก 5 นาที" / a time, for something scheduled. */
+/** "อีก 40 วินาที" / "อีก 5 นาที" / "อีก 5 ชั่วโมง 50 นาที" / a date, for something scheduled. */
 export function inTime(iso) {
   if (!iso) return '–';
   const sec = Math.round((new Date(iso).getTime() - Date.now()) / 1000);
   if (sec <= 0) return 'เร็วๆ นี้';
   if (sec < 60) return `อีก ${sec} วินาที`;
   if (sec < 3600) return `อีก ${Math.round(sec / 60)} นาที`;
-  return `${clockTh(iso)} น.`;
+  if (sec < 86400) {
+    const hours = Math.floor(sec / 3600);
+    const mins = Math.round((sec % 3600) / 60);
+    return `อีก ${hours} ชั่วโมง${mins ? ` ${mins} นาที` : ''}`;
+  }
+  return dateTimeTh(iso);
 }
 
 // ---------- API ----------

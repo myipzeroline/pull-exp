@@ -226,6 +226,14 @@ describe('sync-history', () => {
     assert.deepEqual(sleeps, [5000, 5000], 'between lotteries only');
   });
 
+  test('gentle (after a push-back) triples the pause between lotteries', async () => {
+    const sleeps = [];
+    const fetcher = fakeFetcher((path) => backwardHtml(path.split('/')[2].split('?')[0], 1, 1));
+    const repos = fakeRepos({ history: ['a', 'b'].map((slug) => ({ slug, historySyncedAt: null })) });
+    await createSyncHistory({ fetcher, repos, log: silentLog, sleep: async (ms) => sleeps.push(ms), random: () => 0.5 })({ gentle: true });
+    assert.deepEqual(sleeps, [15000]);
+  });
+
   test('an aborted signal stops before the next request', async () => {
     const controller = new AbortController();
     const fetcher = fakeFetcher((path) => {
@@ -333,6 +341,58 @@ describe('scheduler', () => {
     assert.ok(states.at(-1).poll && 'history' in states.at(-1) && 'source' in states.at(-1), 'the heartbeat publishes what this worker does');
     await scheduler.stop();
     assert.equal(released, true, 'stopping hands the lease back');
+  });
+
+  test('after the source pushed back: polls only until 3 succeed over 30 min, then history gently and every ~3 h for a day', async () => {
+    const timers = fakeTimers();
+    const repos = fakeRepos();
+    let t = T0.getTime();
+    let pausedUntil = T0.getTime() + 600000;
+    const historyCalls = [];
+    const jobs = { 'poll-latest': async () => ({ inserted: 0 }), 'sync-history': async (o) => { historyCalls.push(o); return { pages: 1 }; } };
+    const scheduler = startScheduler({
+      jobs, repos, log: silentLog, timers, ...opts, now: () => new Date(t),
+      fetcherState: () => ({ coolingDownUntil: pausedUntil > t ? pausedUntil : null, reason: 'challenge', status: 403, streak: 1 }),
+    });
+    await timers.fire(5000); // poll: paused
+    await timers.fire(60000); // history: paused
+    assert.equal(scheduler.snapshot().recovery.okPolls, 0, 'recovery starts with the pause');
+    t = pausedUntil + 5000; // the pause is over
+    await timers.fire(605000); // poll runs
+    await timers.fire(605000); // history wakes but waits: polls first
+    assert.deepEqual(historyCalls, [], 'no history right after a pause');
+    assert.ok(timers.live().includes(600000), 'history checks again in 10–20 min');
+    await timers.fire(60000);
+    await timers.fire(60000); // 3 polls ok
+    assert.equal(scheduler.snapshot().recovery.okPolls, 3);
+    t = pausedUntil + 31 * 60000; // and 30+ min since the pause ended
+    await timers.fire(600000);
+    assert.equal(historyCalls.length, 1);
+    assert.equal(historyCalls[0].gentle, true, 'slower pace between lotteries for a day');
+    assert.ok(timers.live().includes(3600000 * 3 * 0.75), 'next history in ~3 h (×3) while recovering');
+    await scheduler.stop();
+  });
+
+  test('a recovery published before a restart is restored', async () => {
+    const timers = fakeTimers();
+    const historyCalls = [];
+    const jobs = { ...okJobs(), 'sync-history': async (o) => { historyCalls.push(o); return {}; } };
+    const recovery = { since: new Date(T0.getTime() - 60000).toISOString(), okPolls: 1, slowUntil: new Date(T0.getTime() + 3600000).toISOString() };
+    const scheduler = startScheduler({ jobs, repos: fakeRepos(), log: silentLog, timers, ...opts, recovery });
+    assert.deepEqual(scheduler.snapshot().recovery, recovery);
+    await timers.fire(60000); // first history check: still recovering
+    assert.deepEqual(historyCalls, []);
+    await scheduler.stop();
+  });
+
+  test('job stats are recorded without error messages (lists become counts)', async () => {
+    const timers = fakeTimers();
+    const repos = fakeRepos();
+    const jobs = { ...okJobs(), 'poll-latest': async () => ({ pages: 2, errors: [{ slug: 'x', message: 'HTTP 404 from https://source.example/backward/x' }] }) };
+    const scheduler = startScheduler({ jobs, repos, log: silentLog, timers, ...opts });
+    await timers.fire(5000);
+    assert.deepEqual(repos.calls.jobStatus[0].stats, { pages: 2, errors: 1 });
+    await scheduler.stop();
   });
 
   test('stop() clears pending timers and nothing is rescheduled afterwards', async () => {

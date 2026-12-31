@@ -104,6 +104,7 @@ p{margin:0}
 .callout.warn{background:var(--wait-bg);color:oklch(0.36 0.08 70)}
 .callout.err{background:var(--err-bg);color:var(--err)}
 .callout.ok{background:var(--ok-bg);color:oklch(0.36 0.1 150)}
+.callout+.callout{margin-top:10px}
 
 /* ---------- controls ---------- */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:0 14px;border-radius:var(--r-sm);

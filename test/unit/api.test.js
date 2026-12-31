@@ -384,6 +384,15 @@ describe('failures and health', () => {
     assert.deepEqual((await get(real, '/openapi.json')).json().servers, [{ url: 'https://lotto.example.com' }]);
   });
 
+  test('public health never shows error messages kept inside job stats (old rows included)', async () => {
+    const jobs = [{ job: 'sync-history', lastSuccessAt: NOW, lastErrorAt: null, lastError: null,
+      lastStats: { pages: 3, errors: [{ slug: 'x', message: 'HTTP 404 from https://source.example/backward/x' }] } }];
+    const { app } = await makeApp({ repos: fakeRepos({ jobs }) });
+    const res = await get(app, '/v1/health');
+    assert.doesNotMatch(res.body, /source\.example|HTTP 404/);
+    assert.equal(res.json().data.jobs['sync-history'].lastStats.errors, 1);
+  });
+
   test('public health never reveals internal error messages', async () => {
     const failing = [{ job: 'poll-latest', lastSuccessAt: null, lastErrorAt: NOW, lastError: 'connect ECONNREFUSED 10.0.0.5:3306', lastStats: null }];
     const { app } = await makeApp({ repos: fakeRepos({ jobs: failing }) });
