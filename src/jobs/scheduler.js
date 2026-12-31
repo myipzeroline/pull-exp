@@ -30,6 +30,8 @@ export function startScheduler({
   lease = null,
   heartbeatMs = 60_000,
   recovery: restoredRecovery = null,
+  onHeldChange = null, // (held: boolean) => void — e.g. start/stop the Telegram reader, which must run once
+  extraState = null, // () => object merged into what the heartbeat publishes
   timers = globalThis,
   now = () => new Date(),
   random = Math.random,
@@ -155,6 +157,7 @@ export function startScheduler({
       history: { ...state.history },
       source: { coolingDownUntil: iso(src.coolingDownUntil), reason: src.reason ?? null, status: src.status ?? null, streak: src.streak ?? 0 },
       recovery: recovery ? { since: iso(recovery.since), okPolls: recovery.okPolls, slowUntil: iso(recovery.slowUntil) } : null,
+      ...(extraState ? extraState() : {}),
     };
   }
 
@@ -165,8 +168,11 @@ export function startScheduler({
     } catch (err) {
       log.warn({ err: err.message }, 'could not renew the scraper lease; standing by');
     }
-    if (ok !== held) log.info(ok ? 'this worker now fetches from the source' : 'another worker fetches from the source; standing by');
-    held = ok;
+    if (ok !== held) {
+      log.info(ok ? 'this worker now fetches from the source' : 'another worker fetches from the source; standing by');
+      held = ok;
+      onHeldChange?.(held);
+    }
     at('heartbeat', heartbeatMs * between(0.75, 1.25), heartbeat);
   }
 
@@ -178,6 +184,7 @@ export function startScheduler({
   };
 
   if (lease) at('heartbeat', 0, heartbeat);
+  else onHeldChange?.(true);
   at('poll-latest', between(5_000, 20_000), pollTick);
   at('sync-history', historyFirstMs(), historyTick);
 

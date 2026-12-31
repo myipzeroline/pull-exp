@@ -395,6 +395,34 @@ describe('scheduler', () => {
     await scheduler.stop();
   });
 
+  test('holding the lease is reported (to start/stop the Telegram reader) and extra state rides the heartbeat', async () => {
+    const timers = fakeTimers();
+    const changes = [];
+    const states = [];
+    let free = false;
+    const lease = { acquire: async (state) => { states.push(state); return free; }, release: async () => {} };
+    const scheduler = startScheduler({
+      jobs: okJobs(), repos: fakeRepos(), log: silentLog, timers, ...opts, lease, historyLastRunAt: T0,
+      onHeldChange: (held) => changes.push(held), extraState: () => ({ telegram: { connected: true } }),
+    });
+    await timers.fire(0); // not ours yet: nothing to report
+    free = true;
+    await timers.fire(45000);
+    assert.deepEqual(changes, [true]);
+    assert.deepEqual(states.at(-1).telegram, { connected: true });
+    free = false;
+    await timers.fire(45000);
+    assert.deepEqual(changes, [true, false]);
+    await scheduler.stop();
+  });
+
+  test('without a lease the worker holds it from the start', async () => {
+    const changes = [];
+    const scheduler = startScheduler({ jobs: okJobs(), repos: fakeRepos(), log: silentLog, timers: fakeTimers(), ...opts, onHeldChange: (h) => changes.push(h) });
+    assert.deepEqual(changes, [true]);
+    await scheduler.stop();
+  });
+
   test('stop() clears pending timers and nothing is rescheduled afterwards', async () => {
     const timers = fakeTimers();
     let release;

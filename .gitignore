@@ -14,3 +14,6 @@ coverage/
 
 # screenshot captures from npm run shots
 .impeccable/review/
+
+# runtime data: Telegram session (= access to the account), OCR language cache
+data/

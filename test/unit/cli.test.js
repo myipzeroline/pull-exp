@@ -74,3 +74,20 @@ test('admin: reset-2fa without --email is rejected before touching the database'
   assert.match(output, /npm run admin -- reset-2fa --email/);
   assert.ok(!hasStackTrace(output), output);
 });
+
+test('tg:check: a bad --days is rejected before anything connects', () => {
+  const { status, output } = runCli('src/cli/tg-check.js', ['--days', '0']);
+  assert.equal(status, 1);
+  assert.match(output, /--days must be between 1 and 14/);
+  assert.match(output, /npm run tg:check -- --days/);
+  assert.ok(!hasStackTrace(output), output);
+});
+
+test('tg:setup and tg:login explain missing settings without a stack trace', () => {
+  for (const script of ['src/cli/tg-setup.js', 'src/cli/tg-login.js']) {
+    const { status, output } = runCli(script, []);
+    assert.equal(status, 1, script);
+    assert.match(output, /DB_HOST is required|TG_API_ID/, script);
+    assert.ok(!hasStackTrace(output), output);
+  }
+});

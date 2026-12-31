@@ -18,7 +18,11 @@
     "shots": "node scripts/console-shots.mjs",
     "test": "node --test \"test/unit/**/*.test.js\"",
     "test:integration": "node --env-file-if-exists=.env --test --test-concurrency=1 \"test/integration/**/*.test.js\"",
-    "flags": "node scripts/sync-flags.mjs"
+    "flags": "node scripts/sync-flags.mjs",
+    "test:ocr": "node --test --test-concurrency=1 \"test/ocr/**/*.test.js\"",
+    "tg:login": "node src/cli/tg-login.js",
+    "tg:setup": "node src/cli/tg-setup.js",
+    "tg:check": "node src/cli/tg-check.js"
   },
   "dependencies": {
     "@fastify/compress": "^9.4.3",
@@ -29,10 +33,14 @@
     "@fastify/swagger": "^9.10.0",
     "@fastify/swagger-ui": "^6.1.5",
     "acorn": "^8.19.2",
+    "big-integer": "^1.6.52",
     "fastify": "^5.12.10",
     "mysql2": "^3.27.0",
     "pino": "^10.4.0",
-    "qrcode": "^1.5.4"
+    "qrcode": "^1.5.4",
+    "sharp": "^0.33.5",
+    "telegram": "^2.26.22",
+    "tesseract.js": "^5.1.1"
   },
   "devDependencies": {
     "flag-icons": "^7.10.0",

@@ -23,7 +23,7 @@ const DRAWS = [
 ];
 
 /** In-memory repos with the same row shapes as src/db/*. Counts calls so caching is observable. */
-function fakeRepos({ failing = false, pingFails = false, jobs, history } = {}) {
+function fakeRepos({ failing = false, pingFails = false, jobs, history, lastResultAt = null } = {}) {
   const calls = { latestPerLottery: 0, byDate: [], addUsage: [], history: [] };
   const fail = () => { throw new Error('connect ECONNREFUSED 10.0.0.5:3306 (secret detail)'); };
   const withLottery = (d) => {
@@ -67,6 +67,9 @@ function fakeRepos({ failing = false, pingFails = false, jobs, history } = {}) {
       async latestFor(slug) {
         if (failing) fail();
         return DRAWS.filter((d) => d.slug === slug).sort((a, b) => (a.drawDate < b.drawDate ? 1 : -1))[0] ?? null;
+      },
+      async latestResultAt() {
+        return lastResultAt;
       },
       async history(slug, opts) {
         if (failing) fail();
@@ -382,6 +385,15 @@ describe('failures and health', () => {
     assert.equal(JSON.parse(doc).servers, undefined, 'no server list without PUBLIC_URL');
     const { app: real } = await makeApp({ env: { PUBLIC_URL: 'https://lotto.example.com' } });
     assert.deepEqual((await get(real, '/openapi.json')).json().servers, [{ url: 'https://lotto.example.com' }]);
+  });
+
+  test('health stays ok while new results keep arriving, even when the poll is paused', async () => {
+    const stale = [{ job: 'poll-latest', lastSuccessAt: new Date(NOW.getTime() - 3 * 3600000), lastErrorAt: NOW, lastError: 'x', lastStats: null }];
+    const fresh = await makeApp({ repos: fakeRepos({ jobs: stale, lastResultAt: new Date(NOW.getTime() - 20 * 60000) }) });
+    const body = (await get(fresh.app, '/v1/health')).json().data;
+    assert.deepEqual([body.status, body.lastResultAgeSec], ['ok', 1200]);
+    const old = await makeApp({ repos: fakeRepos({ jobs: stale, lastResultAt: new Date(NOW.getTime() - 3 * 3600000) }) });
+    assert.equal((await get(old.app, '/v1/health')).json().data.status, 'degraded');
   });
 
   test('public health never shows error messages kept inside job stats (old rows included)', async () => {

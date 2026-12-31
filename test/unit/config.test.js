@@ -81,3 +81,15 @@ test('PUBLIC_URL: the address websites and the team use (origin only, optional)'
   assert.equal(publicBase(loadConfig({ ...DB_ENV, PORT: '3001' })), 'http://localhost:3001');
   assert.equal(publicBase(loadConfig({ ...DB_ENV, PUBLIC_URL: 'https://lotto.example.com' })), 'https://lotto.example.com');
 });
+
+test('telegram: off until configured; the channel name has no default (it stays out of the code)', () => {
+  const t = loadConfig({ ...DB_ENV }).telegram;
+  assert.deepEqual(t, {
+    apiId: 0, apiHash: null, sessionFile: 'data/telegram.session', stateFile: 'data/telegram.json',
+    channel: null, pollIntervalSec: 120, fillIn: false,
+  });
+  const on = loadConfig({ ...DB_ENV, TG_API_ID: '12345', TG_API_HASH: 'abc', TG_SOURCE_CHANNEL: '@some_channel', TG_FILL_IN: 'true' }).telegram;
+  assert.deepEqual([on.apiId, on.apiHash, on.channel, on.fillIn], [12345, 'abc', 'some_channel', true]);
+  assert.throws(() => loadConfig({ ...DB_ENV, TG_API_ID: 'x' }), /TG_API_ID/);
+  assert.throws(() => loadConfig({ ...DB_ENV, TG_POLL_INTERVAL_SEC: '5' }), /TG_POLL_INTERVAL_SEC/);
+});

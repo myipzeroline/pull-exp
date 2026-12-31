@@ -1,7 +1,7 @@
 const DRAW_COLUMNS = `d.lottery_slug AS slug, d.draw_date AS drawDate, d.draw_time AS drawTime,
   d.top_number AS topNumber, d.bottom_number AS bottomNumber, d.revision, d.corrected_at AS correctedAt,
   d.locked, d.locked_at AS lockedAt, d.locked_by AS lockedBy, d.locked_reason AS lockedReason,
-  d.source_top AS sourceTop, d.source_bottom AS sourceBottom, d.updated_at AS updatedAt`;
+  d.source_top AS sourceTop, d.source_bottom AS sourceBottom, d.origin, d.updated_at AS updatedAt`;
 const RESULT_COLUMNS = `${DRAW_COLUMNS}, l.name_th AS nameTh, l.type, l.flag, l.sort_order AS sortOrder`;
 
 const toRow = (r) => (r ? { ...r, revision: Number(r.revision ?? 1), locked: Boolean(r.locked) } : null);
@@ -107,7 +107,7 @@ export function createDrawsRepo(db) {
         if (!same) {
           const [res] = await db.query(
             `UPDATE draws SET top_number = ?, bottom_number = ?, draw_time = ?, source_id = ?, source_updated_at = COALESCE(?, source_updated_at),
-               revision = revision + 1, corrected_at = ? ${where} AND locked = 0`,
+               revision = revision + 1, corrected_at = ?, origin = 'source' ${where} AND locked = 0`,
             [d.topNumber, d.bottomNumber, d.drawTime, d.sourceId, d.sourceUpdatedAt, now, d.slug, d.drawDate],
           );
           if (res.affectedRows !== 1) {
@@ -120,11 +120,12 @@ export function createDrawsRepo(db) {
           stats.updated += 1;
           stats.corrections.push({ slug: d.slug, drawDate: d.drawDate, from, to });
         } else if ((prev.drawTime ?? null) !== (d.drawTime ?? null)) {
-          await db.query(`UPDATE draws SET draw_time = ?, source_updated_at = COALESCE(?, source_updated_at) ${where}`, [d.drawTime, d.sourceUpdatedAt, d.slug, d.drawDate]);
+          await db.query(`UPDATE draws SET draw_time = ?, source_updated_at = COALESCE(?, source_updated_at), origin = 'source' ${where}`, [d.drawTime, d.sourceUpdatedAt, d.slug, d.drawDate]);
           stats.updated += 1;
         } else {
           // same numbers; remember a newer source timestamp so an older cached copy is recognized as stale later
-          if (newer) await db.query(`UPDATE draws SET source_updated_at = ? ${where}`, [d.sourceUpdatedAt, d.slug, d.drawDate]);
+          // (a Telegram fill-in the main source now confirms becomes "source")
+          if (newer) await db.query(`UPDATE draws SET source_updated_at = ?, origin = 'source' ${where}`, [d.sourceUpdatedAt, d.slug, d.drawDate]);
           stats.unchanged += 1;
         }
       }
@@ -159,8 +160,8 @@ export function createDrawsRepo(db) {
         const lockCols = [lock ? 1 : 0, lock ? now : null, lock ? actor?.email ?? null : null, lock ? reason : null];
         if (!prev) {
           await q.query(
-            `INSERT INTO draws (lottery_slug, draw_date, draw_time, top_number, bottom_number, locked, locked_at, locked_by, locked_reason)
-             VALUES (?, ?, (SELECT draw_time FROM lotteries WHERE slug = ?), ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO draws (lottery_slug, draw_date, draw_time, top_number, bottom_number, locked, locked_at, locked_by, locked_reason, origin)
+             VALUES (?, ?, (SELECT draw_time FROM lotteries WHERE slug = ?), ?, ?, ?, ?, ?, ?, 'manual')`,
             [slug, drawDate, slug, top, bottom, ...lockCols],
           );
           return { from: null, to: nums(top, bottom), changed: true };
@@ -263,6 +264,54 @@ export function createDrawsRepo(db) {
         type ? [date, type] : [date],
       );
       return rows.map(toRow);
+    },
+
+    /**
+     * A draw read from another channel: inserted only when we have none (never overwrites), with no source timestamp
+     * so the main source can still correct it. Returns 'inserted' or 'exists'.
+     */
+    async fillIn(d) {
+      const [res] = await db.query(
+        `INSERT IGNORE INTO draws (lottery_slug, draw_date, draw_time, top_number, bottom_number, source_id, source_updated_at, origin)
+         VALUES (?, ?, ?, ?, ?, NULL, NULL, 'telegram')`,
+        [d.slug, d.drawDate, d.drawTime ?? null, d.topNumber, d.bottomNumber],
+      );
+      return res.affectedRows > 0 ? 'inserted' : 'exists';
+    },
+
+    /** Usual number lengths per lottery (most common over its last 30 draws): Map slug → { topLen, bottomLen }. */
+    async shapes() {
+      const [rows] = await db.query(
+        `SELECT slug, topLen, bottomLen, COUNT(*) AS n FROM (
+           SELECT lottery_slug AS slug, CHAR_LENGTH(top_number) AS topLen, CHAR_LENGTH(bottom_number) AS bottomLen,
+                  ROW_NUMBER() OVER (PARTITION BY lottery_slug ORDER BY draw_date DESC) AS rn
+           FROM draws) t
+         WHERE rn <= 30 GROUP BY slug, topLen, bottomLen`,
+      );
+      const best = new Map();
+      for (const r of rows) {
+        const prev = best.get(r.slug);
+        if (!prev || Number(r.n) > prev.n) best.set(r.slug, { n: Number(r.n), topLen: Number(r.topLen), bottomLen: Number(r.bottomLen) });
+      }
+      return new Map([...best].map(([slug, { topLen, bottomLen }]) => [slug, { topLen, bottomLen }]));
+    },
+
+    /** When the newest result of a recent draw (draw_date ≥ since) was stored, from any source, or null. */
+    async latestResultAt({ since }) {
+      const [[r]] = await db.query('SELECT MAX(created_at) AS at FROM draws WHERE draw_date >= ?', [since]);
+      return r.at ?? null;
+    },
+
+    /** When the source published each lottery's last 30 draws (for learning how draw dates are labelled). */
+    async publishTimes() {
+      const [rows] = await db.query(
+        `SELECT slug, drawDate, publishedAt FROM (
+           SELECT lottery_slug AS slug, draw_date AS drawDate, source_updated_at AS publishedAt,
+                  ROW_NUMBER() OVER (PARTITION BY lottery_slug ORDER BY draw_date DESC) AS rn
+           FROM draws WHERE source_updated_at IS NOT NULL) t
+         WHERE rn <= 30 ORDER BY slug, drawDate DESC`,
+      );
+      return rows;
     },
 
     /** When each lottery's newest draw was first stored (Map slug → Date): "has this draw's result arrived yet". */

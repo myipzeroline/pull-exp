@@ -7,6 +7,7 @@ import { createAuth } from '../../src/console/auth.js';
 import { buildApp } from '../../src/api/app.js';
 import { loadConfig } from '../../src/config.js';
 import { createVault, totpAt } from '../../src/lib/security.js';
+import { todayBangkok } from '../../src/lib/time.js';
 import { createTestPool, skipIfNoDb, withRollback } from './helpers.js';
 
 const SECRET = randomBytes(32).toString('base64');
@@ -291,6 +292,53 @@ describe('console API: scraper status', { skip: skipIfNoDb }, () => {
       assert.equal(ov.jobs['poll-latest'].lastError, 'HTTP 500 from /result');
       const jobs = (await c.req('GET', '/jobs')).json().data;
       assert.doesNotMatch(JSON.stringify(ov) + JSON.stringify(jobs), /exphuay/i);
+      await app.close();
+    });
+  });
+
+  test('the scraper page shows the Telegram reader (today, recent posts) without naming the channel', async () => {
+    await withRollback(pool, async (conn) => {
+      const { app, auth, repos } = await consoleApp(conn, { TG_API_ID: '1', TG_API_HASH: 'x', TG_SOURCE_CHANNEL: 'zz_channel' });
+      await readyUser(auth);
+      await conn.query("DELETE FROM worker_leases WHERE name = 'scraper'");
+      const telegram = { connected: true, fillIn: false, lastPostAt: new Date().toISOString(), lastError: null, handled: 2 };
+      await repos.leases.acquire('scraper', 'zz-host:1:abc', { ttlMs: 180000, now: new Date(), state: { telegram } });
+      await repos.lotteries.upsertMany([{ slug: 'zz-test-tgc', sourceId: null, code: null, nameTh: 'ทดสอบเทเลแกรม', type: 'zztest', flag: null, drawTime: '16:00', sourceUrl: null, isActive: true, sortOrder: 900 }]);
+      const at = new Date();
+      await repos.telegramPosts.record({ channel: 'zz_channel', messageId: 1, postedAt: at, status: 'read', title: 'x', lotterySlug: 'zz-test-tgc', drawDate: '2026-12-31', topNumber: '484', bottomNumber: '80' });
+      await repos.telegramPosts.record({ channel: 'zz_channel', messageId: 2, postedAt: at, status: 'skipped', reason: 'ชื่อหวยไม่ชัด' });
+      const c = client(app);
+      await c.login('zz-admin@example.com', PASSWORD);
+      const tg = (await c.req('GET', '/jobs')).json().data.telegram;
+      assert.deepEqual([tg.configured, tg.fillIn, tg.state.connected], [true, false, true]);
+      assert.deepEqual([tg.today.read, tg.today.skipped, tg.today.total], [1, 1, 2]);
+      assert.deepEqual(tg.recent.map((r) => [r.status, r.name ?? null]), [['skipped', null], ['read', 'ทดสอบเทเลแกรม']]);
+      assert.doesNotMatch(JSON.stringify(tg), /zz_channel/);
+      await app.close();
+    });
+  });
+
+  test('overview: results arriving through Telegram keep the status ok, fill-ins carry their origin, open mismatches are listed', async () => {
+    await withRollback(pool, async (conn) => {
+      const { app, auth, repos } = await consoleApp(conn, { TG_API_ID: '1', TG_API_HASH: 'x', TG_SOURCE_CHANNEL: 'zz_channel' });
+      await readyUser(auth);
+      const old = new Date(Date.now() - 3 * 3600000); // the main poll has been paused for 3 h
+      await repos.jobStatus.record('poll-latest', { startedAt: old, finishedAt: old, ok: true, stats: {} });
+      const lot = (slug) => ({ slug, sourceId: null, code: null, nameTh: `ทดสอบ ${slug}`, type: 'zztest', flag: null, drawTime: '16:00', sourceUrl: null, isActive: true, sortOrder: 900 });
+      await repos.lotteries.upsertMany([lot('zz-test-ov1'), lot('zz-test-ov2')]);
+      const today = todayBangkok(new Date());
+      await repos.draws.fillIn({ slug: 'zz-test-ov1', drawDate: today, drawTime: '16:00', topNumber: '484', bottomNumber: '80' });
+      await repos.draws.upsertMany([{ slug: 'zz-test-ov2', drawDate: today, drawTime: '16:00', topNumber: '999', bottomNumber: '11', sourceId: null, sourceUpdatedAt: null, nameTh: 'ทดสอบ zz-test-ov2', type: 'zztest', flag: null }]);
+      await repos.telegramPosts.record({ channel: 'zz_channel', messageId: 77, postedAt: new Date(), status: 'mismatch', lotterySlug: 'zz-test-ov2', drawDate: today, topNumber: '182', bottomNumber: '19', storedTop: '999', storedBottom: '11' });
+      const c = client(app);
+      await c.login('zz-admin@example.com', PASSWORD);
+      const ov = (await c.req('GET', '/overview')).json().data;
+      assert.deepEqual([ov.health.status, ov.health.via], ['ok', 'results']);
+      assert.equal(ov.today.find((r) => r.slug === 'zz-test-ov1').origin, 'telegram');
+      assert.deepEqual(ov.telegramMismatches.map((m) => [m.slug, m.name, m.topNumber, m.storedTop]), [['zz-test-ov2', 'ทดสอบ zz-test-ov2', '182', '999']]);
+      const hist = (await c.req('GET', '/lotteries/zz-test-ov1/results')).json().data.items;
+      assert.equal(hist[0].origin, 'telegram');
+      assert.doesNotMatch(JSON.stringify(ov), /zz_channel/);
       await app.close();
     });
   });

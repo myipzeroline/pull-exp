@@ -138,7 +138,18 @@ async function demoMode(page, { paused = false } = {}) {
         // easing back in after a push-back (no pause right now)
         const scraper = { ...(r.data.scraper ?? {}), active: true, source: { coolingDownUntil: null, reason: null, status: null, streak: 0 },
           recovery: { since: ago(20), okPolls: 1, slowUntil: ago(-60 * 23) } };
-        return req.respond(json({ ...r, data: { ...r.data, corrections: demoRevisions, conflicts: demoConflicts, scraper } }));
+        const row = (slug, name, type, typeName, flag, drawTime, number, bottom2, origin) => ({
+          slug, name, type, typeName, flag, drawDate: r.data.date, drawTime, number, top3: number.slice(-3), top2: number.slice(-2), bottom2,
+          revision: 1, correctedAt: null, updatedAt: ago(5), origin,
+        });
+        const today = r.data.today.length ? r.data.today.map((x, i) => (i === 1 ? { ...x, origin: 'telegram' } : x)) : [
+          row('hsi-vip-morning', 'ฮั่งเส็ง VIP เช้า', 'vip', 'หวยหุ้นวีไอพี', 'hongkong', '10:35', '484', '80', 'telegram'),
+          row('hsi-special-morning', 'ฮั่งเส็งพิเศษ เช้า', 'special', 'หวยหุ้นพิเศษ', 'hongkong', '10:35', '337', '55', 'telegram'),
+          row('laopatuxay', 'ลาวประตูชัย', 'laos', 'หวยลาว', 'laos', '05:45', '72421', '72', 'source'),
+        ];
+        const telegramMismatches = [{ slug: 'hsindex-st-morning', name: 'หุ้นฮั่งเส็ง ST เช้า', flag: 'hongkong', drawDate: '2026-12-31', postedAt: ago(26), topNumber: '182', bottomNumber: '19', storedTop: '132', storedBottom: '19' }];
+        const health = { ...r.data.health, status: 'ok', via: 'results', lastResultAt: ago(3) };
+        return req.respond(json({ ...r, data: { ...r.data, corrections: demoRevisions, conflicts: demoConflicts, scraper, today, telegramMismatches, health } }));
       }
       if (path === '/admin/api/corrections') return req.respond(json({ ok: true, data: demoRevisions, meta: { page: 1, limit: 50, total: 3, totalPages: 1 } }));
       if (path === '/admin/api/conflicts') return req.respond(json({ ok: true, data: demoConflicts }));
@@ -146,7 +157,7 @@ async function demoMode(page, { paused = false } = {}) {
         const r = await real(req.url());
         const items = r.data.items.map((d, i) => (i === 0
           ? { ...d, number: '605203', top3: '203', top2: '03', revision: 2, locked: true, lockedBy: 'admin@example.com', lockedReason: 'ตรวจกับประกาศกองสลากแล้ว', sourceTop: '605213', sourceBottom: d.bottom2 }
-          : i === 2 ? { ...d, revision: 2 } : d));
+          : i === 1 ? { ...d, origin: 'telegram' } : i === 2 ? { ...d, revision: 2 } : d));
         return req.respond(json({ ...r, data: { ...r.data, items } }));
       }
       if (/^\/admin\/api\/draws\/goverment\//.test(path)) {
@@ -164,7 +175,18 @@ async function demoMode(page, { paused = false } = {}) {
           history: { nextAt: ago(-38), running: false },
           source: paused ? { coolingDownUntil: ago(-25), reason: 'rate_limited', status: 429, streak: 1 } : { coolingDownUntil: null, reason: null, status: null, streak: 0 },
         };
-        return req.respond(json({ ...r, data: { ...r.data, scraper } }));
+        const telegram = {
+          configured: true, fillIn: false,
+          state: { configured: true, connected: true, fillIn: false, lastPostAt: ago(1), lastError: null, handled: 41 },
+          today: { inserted: 0, confirmed: 31, read: 6, mismatch: 1, skipped: 3, total: 41, lastPostAt: ago(1) },
+          recent: [
+            { postedAt: ago(1), status: 'read', name: 'ฮั่งเส็ง VIP เช้า', drawDate: '2026-12-31', topNumber: '484', bottomNumber: '80' },
+            { postedAt: ago(2), status: 'confirmed', name: 'ฮั่งเส็งพิเศษ เช้า', drawDate: '2026-12-31', topNumber: '337', bottomNumber: '55' },
+            { postedAt: ago(26), status: 'mismatch', name: 'หุ้นฮั่งเส็ง ST เช้า', drawDate: '2026-12-31', topNumber: '182', bottomNumber: '19', storedTop: '132', storedBottom: '19' },
+            { postedAt: ago(40), status: 'skipped', name: null, reason: 'ชื่อหวยไม่ชัด (อ่านได้ "ฮ่ังเส็ง V เช้า")' },
+          ],
+        };
+        return req.respond(json({ ...r, data: { ...r.data, scraper, telegram } }));
       }
       return req.continue();
     } catch (err) {
@@ -209,7 +231,7 @@ try {
       await page.evaluate((hh) => { location.hash = hh; }, hash);
       await page.waitForSelector('.page h1');
       await settle(page);
-      await shot(page, `${vp}-${name}`, { full: vp === 'desktop' && ['overview', 'lottery'].includes(name) });
+      await shot(page, `${vp}-${name}`, { full: vp === 'desktop' && ['overview', 'lottery', 'scraper'].includes(name) });
       if (name === 'overview') await page.screenshot({ path: `${OUT}/${vp}.png` }); // the primary surface's first viewport
       if (vp === 'mobile' && ['overview', 'lotteries', 'lottery'].includes(name)) await shotScrolled(page, `${vp}-${name}-scrolled`, 700);
     }
@@ -249,7 +271,7 @@ try {
       await demo.evaluate((hh) => { location.hash = hh; location.reload(); }, hash);
       await demo.waitForSelector('.page h1');
       await settle(demo);
-      await shot(demo, `${vp}-demo-${name}`, { full: vp === 'desktop' && name !== 'scraper' });
+      await shot(demo, `${vp}-demo-${name}`, { full: vp === 'desktop' || name === 'scraper' });
     }
     // lottery page: open a draw's history inline, then the correction dialogs (answered locally)
     await demo.evaluate(() => { location.hash = '#/lotteries/goverment'; });

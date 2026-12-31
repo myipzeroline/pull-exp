@@ -1,0 +1,72 @@
+const COLUMNS = `channel, message_id AS messageId, posted_at AS postedAt, status, reason, title, lottery_slug AS lotterySlug,
+  draw_date AS drawDate, top_number AS topNumber, bottom_number AS bottomNumber, stored_top AS storedTop, stored_bottom AS storedBottom`;
+const STATUSES = ['inserted', 'confirmed', 'read', 'mismatch', 'skipped'];
+
+/** Telegram result posts and what was done with each (one row per channel message). */
+export function createTelegramPostsRepo(db) {
+  return {
+    /** Insert or update the outcome for one post. */
+    async record(p) {
+      const v = [p.channel, p.messageId, p.postedAt, p.status, p.reason ?? null, p.title ?? null, p.lotterySlug ?? null, p.drawDate ?? null,
+        p.topNumber ?? null, p.bottomNumber ?? null, p.storedTop ?? null, p.storedBottom ?? null];
+      await db.query(
+        `INSERT INTO telegram_posts (channel, message_id, posted_at, status, reason, title, lottery_slug, draw_date, top_number, bottom_number, stored_top, stored_bottom)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE posted_at = VALUES(posted_at), status = VALUES(status), reason = VALUES(reason), title = VALUES(title),
+           lottery_slug = VALUES(lottery_slug), draw_date = VALUES(draw_date), top_number = VALUES(top_number), bottom_number = VALUES(bottom_number),
+           stored_top = VALUES(stored_top), stored_bottom = VALUES(stored_bottom)`,
+        v,
+      );
+    },
+
+    async has(channel, messageId) {
+      const [rows] = await db.query('SELECT 1 FROM telegram_posts WHERE channel = ? AND message_id = ?', [channel, messageId]);
+      return rows.length > 0;
+    },
+
+    async lastMessageId(channel) {
+      const [[r]] = await db.query('SELECT MAX(message_id) AS id FROM telegram_posts WHERE channel = ?', [channel]);
+      return r.id === null ? null : Number(r.id);
+    },
+
+    /** Newest posts first, with the matched lottery's name. */
+    async recent({ channel, limit = 20 }) {
+      const [rows] = await db.query(
+        `SELECT ${COLUMNS.replace(/(^|, |\n\s*)(?=[a-z_]+( AS |,|$))/g, '$1t.')}, l.name_th AS name
+         FROM telegram_posts t LEFT JOIN lotteries l ON l.slug = t.lottery_slug
+         WHERE t.channel = ? ORDER BY t.message_id DESC LIMIT ?`,
+        [channel, limit],
+      );
+      return rows.map((r) => ({ ...r, messageId: Number(r.messageId) }));
+    },
+
+    /** Readings that still differ from what we store (fixed ones drop out), newest first, with the lottery's name. */
+    async openMismatches({ channel, since, limit = 20 }) {
+      const [rows] = await db.query(
+        `SELECT t.message_id AS messageId, t.posted_at AS postedAt, t.lottery_slug AS lotterySlug, t.draw_date AS drawDate,
+                t.top_number AS topNumber, t.bottom_number AS bottomNumber, d.top_number AS storedTop, d.bottom_number AS storedBottom,
+                l.name_th AS name, l.flag
+         FROM telegram_posts t
+         JOIN draws d ON d.lottery_slug = t.lottery_slug AND d.draw_date = t.draw_date
+         JOIN lotteries l ON l.slug = t.lottery_slug
+         WHERE t.channel = ? AND t.status = 'mismatch' AND t.posted_at >= ?
+           AND (d.top_number <> t.top_number OR d.bottom_number <> t.bottom_number)
+         ORDER BY t.message_id DESC LIMIT ?`,
+        [channel, since, limit],
+      );
+      return rows.map((r) => ({ ...r, messageId: Number(r.messageId) }));
+    },
+
+    /** Counts per status since a time, plus the newest post time. */
+    async summary({ channel, since }) {
+      const [rows] = await db.query(
+        'SELECT status, COUNT(*) AS n FROM telegram_posts WHERE channel = ? AND posted_at >= ? GROUP BY status',
+        [channel, since],
+      );
+      const [[last]] = await db.query('SELECT MAX(posted_at) AS at FROM telegram_posts WHERE channel = ?', [channel]);
+      const out = Object.fromEntries(STATUSES.map((s) => [s, 0]));
+      for (const r of rows) out[r.status] = Number(r.n);
+      return { ...out, total: rows.reduce((sum, r) => sum + Number(r.n), 0), lastPostAt: last.at ?? null };
+    },
+  };
+}

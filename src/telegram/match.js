@@ -1,0 +1,123 @@
+// Which of our lotteries a card is, and the draw it describes. Anything uncertain returns { reason } instead.
+
+const DAY_MS = 86_400_000;
+const BANGKOK_MS = 7 * 3_600_000;
+const BEFORE_MS = 15 * 60_000; // a result may be posted a little before its scheduled time (clock differences)
+const AFTER_MS = 120 * 60_000; // …and up to two hours after
+const MIN_SCORE = 0.75;
+const MIN_MARGIN = 0.1; // the best name must beat the runner-up clearly
+const THAI_DIGITS = '๐๑๒๓๔๕๖๗๘๙';
+const MARKS = /[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/g; // vowels above/below and tone marks: what OCR gets wrong most
+
+const bangkokDate = (ms) => new Date(ms + BANGKOK_MS).toISOString().slice(0, 10);
+
+/** A lottery name in a form two spellings (and OCR slips in the marks) agree on. */
+export function normalizeName(s) {
+  let t = String(s ?? '').toLowerCase().replace(/[๐-๙]/g, (d) => String(THAI_DIGITS.indexOf(d)));
+  t = t.replace(/หุ้น|หวย/g, '').replace(/ทีวี/g, 'tv').replace(/วีซ่า/g, 'visa');
+  t = t.replace(MARKS, '').replace(/นคเคอ/g, 'นเคอ'); // นิคเคอิ / นิเคอิ
+  return t.replace(/[^0-9a-z\u0E00-\u0E7F]/g, '');
+}
+
+function levenshtein(a, b) {
+  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    let diag = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const tmp = prev[j];
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
+      diag = tmp;
+    }
+  }
+  return prev[b.length];
+}
+const similarity = (a, b) => (a.length || b.length ? 1 - levenshtein(a, b) / Math.max(a.length, b.length) : 0);
+
+/** The scheduled instant of an 'HH:MM' Bangkok draw time nearest to `t` inside the posting window, or null. */
+function drawInstantNear(drawTime, t) {
+  const m = /^(\d{2}):(\d{2})/.exec(drawTime ?? '');
+  if (!m) return null;
+  const b = new Date(t + BANGKOK_MS);
+  const today = Date.UTC(b.getUTCFullYear(), b.getUTCMonth(), b.getUTCDate(), Number(m[1]), Number(m[2])) - BANGKOK_MS;
+  const fits = [today - DAY_MS, today, today + DAY_MS].filter((c) => t - c >= -BEFORE_MS && t - c <= AFTER_MS);
+  return fits.length ? fits.reduce((best, c) => (Math.abs(t - c) < Math.abs(t - best) ? c : best)) : null;
+}
+
+/**
+ * The lottery a card title names, among those drawing around the post time.
+ * @returns {{ slug, name, score, drawAt: Date } | { reason: string }}
+ */
+export function matchLottery(title, postedAt, lotteries) {
+  const t = postedAt.getTime();
+  const candidates = lotteries
+    .map((l) => ({ l, drawAt: drawInstantNear(l.drawTime, t) }))
+    .filter((c) => c.drawAt !== null);
+  if (!candidates.length) return { reason: 'ไม่มีหวยที่ออกผลช่วงเวลานี้' };
+  const wanted = normalizeName(title);
+  const scored = candidates.map((c) => ({ ...c, score: similarity(wanted, normalizeName(c.l.nameTh)) })).sort((a, b) => b.score - a.score);
+  const [best, second] = scored;
+  if (!wanted || best.score < MIN_SCORE || (second && best.score - second.score < MIN_MARGIN)) {
+    return { reason: `ชื่อหวยไม่ชัด (อ่านได้ "${title ?? ''}")` };
+  }
+  return { slug: best.l.slug, name: best.l.nameTh, score: best.score, drawAt: new Date(best.drawAt) };
+}
+
+/**
+ * Numbers checked against the lottery's usual shape, and the draw date as our data labels it.
+ * @returns {{ draw: { slug, drawDate, drawTime, topNumber, bottomNumber } } | { reason: string }}
+ */
+export function toDraw(card, lottery, shape, offset, drawAt) {
+  const f = card.fields ?? {};
+  const topLen = shape?.topLen ?? 3;
+  const bottomLen = shape?.bottomLen ?? 2;
+  const top = topLen === 3 ? f.top3 ?? (f.full?.length === 3 ? f.full : undefined) : f.full ?? f.first;
+  if (!top) return { reason: topLen === 3 ? 'อ่าน 3 ตัวบนไม่ได้' : `ไม่มีเลขเต็ม ${topLen} หลัก` };
+  if (top.length !== topLen) return { reason: `เลขบน ${top.length} หลัก ไม่ตรงกับที่หวยนี้ใช้ (${topLen} หลัก)` };
+  if (f.top3 && top.length > 3 && top.slice(-3) !== f.top3) return { reason: 'เลขบนกับ 3 ตัวบนไม่ตรงกัน' };
+  if (f.top2 && top.slice(-2) !== f.top2) return { reason: 'เลขบนกับ 2 ตัวบนไม่ตรงกัน' };
+  const bottom = f.bottom2 ?? f.last2;
+  if (!bottom) return { reason: 'อ่าน 2 ตัวล่างไม่ได้' };
+  if (bottom.length !== bottomLen) return { reason: `2 ตัวล่าง ${bottom.length} หลัก ไม่ตรงกับที่หวยนี้ใช้ (${bottomLen} หลัก)` };
+  return {
+    draw: {
+      slug: lottery.slug, drawDate: bangkokDate(drawAt.getTime() + (offset ?? 0) * DAY_MS),
+      drawTime: lottery.drawTime ?? null, topNumber: top, bottomNumber: bottom,
+    },
+  };
+}
+
+/** What a reading means against what we already store. */
+export function compare(draw, stored) {
+  if (!stored) return 'missing';
+  return stored.topNumber === draw.topNumber && stored.bottomNumber === draw.bottomNumber ? 'confirmed' : 'mismatch';
+}
+
+/**
+ * How our data labels each lottery's draw date relative to its scheduled draw instant (Bangkok): 0, or -1 when draws
+ * after midnight carry the previous date. Learned from when results were published; only clear 0/-1 majorities count.
+ */
+export function learnDateOffsets(rows, lotteries) {
+  const times = new Map(lotteries.map((l) => [l.slug, l.drawTime]));
+  const counts = new Map();
+  for (const r of rows) {
+    const m = /^(\d{2}):(\d{2})/.exec(times.get(r.slug) ?? '');
+    if (!m || !r.publishedAt) continue;
+    const p = new Date(r.publishedAt).getTime();
+    // the latest scheduled instant at or before the publish time (allowing a little early), within half a day
+    const b = new Date(p + BEFORE_MS + BANGKOK_MS);
+    let s = Date.UTC(b.getUTCFullYear(), b.getUTCMonth(), b.getUTCDate(), Number(m[1]), Number(m[2])) - BANGKOK_MS;
+    if (s > p + BEFORE_MS) s -= DAY_MS;
+    if (p - s > DAY_MS / 2) continue;
+    const diff = Math.round((Date.parse(`${r.drawDate}T00:00:00Z`) - Date.parse(`${bangkokDate(s)}T00:00:00Z`)) / DAY_MS);
+    const c = counts.get(r.slug) ?? new Map();
+    c.set(diff, (c.get(diff) ?? 0) + 1);
+    counts.set(r.slug, c);
+  }
+  const out = new Map();
+  for (const [slug, c] of counts) {
+    const [diff] = [...c].sort((a, b) => b[1] - a[1])[0];
+    if (diff === 0 || diff === -1) out.set(slug, diff);
+  }
+  return out;
+}

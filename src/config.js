@@ -127,6 +127,18 @@ export function loadConfig(env = process.env) {
       // /v1/health turns "degraded" after the longest planned gap (+5 min) without a successful poll
       staleAfterSec: Math.round((Math.max(pollIntervalMs, idlePollIntervalMs) * 1.5) / 1000) + 300,
     },
+    // a Telegram user account that reads a results channel (forwarded into our own group); off until set up
+    telegram: {
+      apiId: int('TG_API_ID', 0, { min: 0, max: 2147483647 }),
+      apiHash: str('TG_API_HASH') ?? null,
+      sessionFile: str('TG_SESSION_FILE', 'data/telegram.session'),
+      stateFile: str('TG_STATE_FILE', 'data/telegram.json'),
+      // no default on purpose: which channel is read stays in .env, not in the code
+      channel: str('TG_SOURCE_CHANNEL')?.replace(/^@/, '') ?? null,
+      pollIntervalSec: int('TG_POLL_INTERVAL_SEC', 120, { min: 30, max: 3600 }),
+      // write results read from images only after `npm run tg:check` looked right
+      fillIn: bool('TG_FILL_IN', false),
+    },
   };
 
   if (problems.length) throw new ConfigError(problems);

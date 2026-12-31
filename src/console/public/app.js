@@ -2,7 +2,7 @@
 // the UI only hides what a user cannot do.
 import {
   $root, h, nodes, api, session, toast, fail, busy, copy, icon, modal, confirmDialog, revealDialog, secretBox, onSubmit, field,
-  input, formMsg, pageFrame, section, skeleton, empty, errorBox, fill, dropdown, badge, dateTh, dateLongTh, dateTimeTh, clockTh, int,
+  input, formMsg, pageFrame, section, skeleton, empty, errorBox, fill, dropdown, badge, dateTh, dateLongTh, dateTimeTh, clockTh, timeTh, int,
   ago, inTime, todayKey, shiftDay, safeHref,
 } from './ui.js';
 import { flagFile, flagName } from './flags.js';
@@ -366,7 +366,7 @@ function resultRow(r, { showDate = false, fresh = false } = {}) {
   return h('li', { class: `res-row${fresh ? ' is-new' : ''}` },
     h('div', { class: 'res-name' },
       h('a', { href: `#/lotteries/${encodeURIComponent(r.slug)}` }, flagImg(r.flag), h('span', { text: r.name })),
-      meta ? h('span', { class: 'res-meta', text: meta }) : null),
+      meta || r.origin === 'telegram' ? h('span', { class: 'res-meta' }, meta, r.origin === 'telegram' ? [meta ? ' ' : null, badge('info', 'จาก Telegram')] : null) : null),
     numbers(r));
 }
 
@@ -411,9 +411,11 @@ function pager({ page, totalPages, total, unit, onPage }) {
     ] : null);
 }
 
-function healthLine(lastPollAt, status) {
+function healthLine(lastPollAt, status, { via = null, lastResultAt = null } = {}) {
   const ok = status === 'ok';
-  const text = lastPollAt ? `ดึงผลล่าสุดสำเร็จ ${ago(lastPollAt)}` : 'ยังไม่เคยดึงผลสำเร็จ ตรวจว่าตัวดึงข้อมูลกำลังทำงาน';
+  const text = via === 'results'
+    ? `เว็บต้นทางหยุดพักอยู่ ผลใหม่ยังเข้าทาง Telegram (ล่าสุด ${ago(lastResultAt)})`
+    : lastPollAt ? `ดึงผลล่าสุดสำเร็จ ${ago(lastPollAt)}` : 'ยังไม่เคยดึงผลสำเร็จ ตรวจว่าตัวดึงข้อมูลกำลังทำงาน';
   return h('div', { class: 'health' }, badge(ok ? 'ok' : 'wait', ok ? 'ทำงานปกติ' : 'ข้อมูลอาจไม่อัปเดต'), h('span', { class: 'health-text', text }));
 }
 
@@ -473,7 +475,8 @@ function drawBadges(d) {
   return h('span', { class: 'badges' }, nodes(
     d.locked ? h('span', { class: 'badge b-info', title: [d.lockedBy, d.lockedReason].filter(Boolean).join(' · ') || null }, 'ล็อกไว้') : null,
     d.locked && d.sourceTop ? badge('err', 'ต้นทางไม่ตรง') : null,
-    d.revision > 1 ? badge('wait', `แก้ไข ${int(d.revision - 1)} ครั้ง`) : null));
+    d.revision > 1 ? badge('wait', `แก้ไข ${int(d.revision - 1)} ครั้ง`) : null,
+    d.origin === 'telegram' ? h('span', { class: 'badge b-info', title: 'อ่านจากรูปในกลุ่ม Telegram ยังไม่ได้ยืนยันกับเว็บต้นทาง' }, 'จาก Telegram') : null));
 }
 
 const digits = (name, label, maxlength, value = '') => {
@@ -575,7 +578,7 @@ function overviewPage(ctx) {
       }
       first = false;
       healthSlot.replaceChildren(...nodes(
-        healthLine(data.health.lastPollAt, data.health.status),
+        healthLine(data.health.lastPollAt, data.health.status, data.health),
         pauseCallout(data.scraper?.source) ?? [openError(data.jobs['poll-latest']), recoveryNote(data.scraper?.recovery)],
         h('div', { class: 'facts' },
           fact('ผลวันนี้', `${int(data.counts.today)} หวย`),
@@ -583,7 +586,8 @@ function overviewPage(ctx) {
           fact('ผลในระบบ', `${int(data.counts.draws)} งวด`),
           fact('API key ที่ใช้งาน', int(data.counts.keysActive)),
           fact('เรียก API แล้ว', `${int(data.counts.requests)} ครั้ง`)),
-        data.conflicts.length ? conflictsCallout(data.conflicts) : null));
+        data.conflicts.length ? conflictsCallout(data.conflicts) : null,
+        data.telegramMismatches?.length ? telegramMismatchCallout(data.telegramMismatches) : null));
       correctionsSlot.replaceChildren(...nodes(data.corrections.length ? section({
         title: 'ผลที่ถูกแก้ไขล่าสุด', sub: '7 วันที่ผ่านมา', aside: h('a', { href: '#/corrections' }, 'ดูทั้งหมด'),
       }, h('ul', { class: 'revs' }, data.corrections.map((r) => h('li', null,
@@ -820,6 +824,18 @@ function conflictsCallout(conflicts, { onUnlock = null } = {}) {
       onUnlock ? h('button', { class: 'btn sm', type: 'button', on: { click: () => onUnlock(c) } }, icon('unlock'), 'ใช้ค่าของต้นทาง') : null))));
 }
 
+/** Telegram read a different number than we store (24 h, still open): someone should check which one is right. */
+function telegramMismatchCallout(items) {
+  return h('div', { class: 'callout warn' },
+    h('strong', { text: `ผลที่ Telegram อ่านได้ไม่ตรงกับในระบบ ${int(items.length)} งวด` }),
+    h('span', { text: 'ระบบยังใช้ค่าเดิม ตรวจกับประกาศทางการ ถ้าค่าในระบบผิด ให้แก้ผลที่หน้าหวยนั้น' }),
+    h('ul', { class: 'conflicts' }, items.map((m) => h('li', null,
+      h('a', { href: `#/lotteries/${encodeURIComponent(m.slug)}` }, flagImg(m.flag), h('span', { text: `${m.name} · ${dateTh(m.drawDate)}` })),
+      h('span', { class: 'conflict-vals' },
+        h('span', null, 'Telegram อ่านได้ ', h('strong', { class: 'num', text: pairText(m.topNumber, m.bottomNumber) })),
+        h('span', null, 'ในระบบ ', h('strong', { class: 'num', text: pairText(m.storedTop, m.storedBottom) })))))));
+}
+
 function correctionsPage(ctx) {
   const page = Math.max(1, Number.parseInt(ctx.query.get('page'), 10) || 1);
   const conflictSlot = h('div');
@@ -1011,6 +1027,52 @@ function workerState(sc, source, lastPollAgeSec) {
     h('p', { class: 'note', text: `ไม่ได้ดึงตามเวลาตายตัว ระบบดึงถี่เฉพาะช่วงที่หวยใกล้ออกผล ช่วงอื่นห่างสุดประมาณ ${int(source.idlePollIntervalSec / 60)}–${int((source.idlePollIntervalSec * 1.5) / 60)} นาที และสุ่มระยะห่างทุกครั้ง ถ้าเปิด server หลายเครื่อง จะมีแค่เครื่องเดียวที่ดึงข้อมูล` }));
 }
 
+const TG_STATUS = {
+  inserted: ['ok', 'บันทึกแล้ว'], confirmed: ['ok', 'ตรงกับที่มี'], read: ['info', 'อ่านได้'], mismatch: ['err', 'ไม่ตรง'], skipped: ['idle', 'ข้าม'],
+};
+
+/** The Telegram results group: setup steps until configured, then connection, mode, today's outcomes and the latest posts. */
+function telegramSection(t) {
+  if (!t?.configured) {
+    return section({ title: 'ช่องทางสำรอง (Telegram)', sub: 'ยังไม่ได้ตั้งค่า' },
+      h('p', { class: 'note', text: 'อ่านผลจากรูปที่ช่อง Telegram โพสต์ ใช้เติมผลที่ยังไม่มีตอนเว็บต้นทางหยุดพัก ตั้งค่าครั้งเดียวบน server:' }),
+      h('ol', { class: 'steps' }, [
+        ['บัญชีระบบ', 'สร้าง api_id / api_hash ด้วยบัญชี Telegram ของระบบที่ my.telegram.org แล้วใส่ TG_API_ID, TG_API_HASH และ TG_SOURCE_CHANNEL ใน .env'],
+        ['ล็อกอิน', 'รัน npm run tg:login แล้วใส่เบอร์และรหัสที่ Telegram ส่งมา'],
+        ['สร้างกลุ่ม', 'รัน npm run tg:setup ระบบจะสร้างกลุ่มและให้ลิงก์เชิญทีม'],
+        ['ทดสอบ', 'รัน npm run tg:check -- --days 3 เพื่อเทียบผลย้อนหลังกับที่มีในระบบ'],
+        ['เปิดใช้', 'ถ้าผลตรงดี ตั้ง TG_FILL_IN=true แล้ว restart'],
+      ].map(([title, body]) => h('li', null, h('div', null, h('span', { class: 'step-title', text: title }), h('span', { class: 'step-body', text: body }))))),
+      t?.state?.problem ? h('p', { class: 'muted small', text: t.state.problem } ) : null);
+  }
+  const s = t.state ?? {};
+  const today = t.today ?? {};
+  const counts = [['บันทึกแล้ว', today.inserted], ['ตรงกับที่มี', today.confirmed], ['อ่านได้ (ยังไม่บันทึก)', today.read], ['ไม่ตรง', today.mismatch], ['ข้าม', today.skipped]]
+    .filter(([, n]) => n).map(([label, n]) => `${label} ${int(n)}`).join(' · ') || 'ยังไม่มีโพสต์วันนี้';
+  return section({ title: 'ช่องทางสำรอง (Telegram)', sub: 'อ่านผลจากรูปในกลุ่มรับผล' },
+    h('div', { class: 'health' },
+      s.connected ? badge('ok', 'เชื่อมต่ออยู่') : badge('wait', 'ยังไม่เชื่อมต่อ'),
+      t.fillIn ? badge('ok', 'บันทึกผลที่ยังไม่มีให้อัตโนมัติ') : badge('info', 'อ่านอย่างเดียว ยังไม่บันทึก')),
+    s.lastError ? h('p', { class: 'callout err', text: `ข้อผิดพลาดล่าสุด: ${s.lastError}` }) : null,
+    kvList([
+      ['โพสต์ล่าสุด', t.today?.lastPostAt ? `${dateTimeTh(t.today.lastPostAt)} (${ago(t.today.lastPostAt)})` : 'ยังไม่มี'],
+      ['วันนี้', counts],
+    ]),
+    t.recent?.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+      h('thead', null, h('tr', null, ['เวลา', 'หวย', 'ผลที่อ่านได้', 'สถานะ'].map((c) => h('th', { scope: 'col', text: c })))),
+      h('tbody', null, t.recent.map((r) => {
+        const [kind, label] = TG_STATUS[r.status] ?? ['idle', r.status];
+        return h('tr', null,
+          h('td', { class: 'nowrap', text: timeTh(r.postedAt) }),
+          h('td', null, h('span', { text: r.name ?? '–' }), r.drawDate ? h('span', { class: 't-sub', text: dateTh(r.drawDate) }) : null),
+          h('td', { class: 'numcell', text: r.topNumber ? pairText(r.topNumber, r.bottomNumber) : '–' }),
+          h('td', null, badge(kind, label),
+            r.status === 'mismatch' ? h('span', { class: 't-sub', text: `ในระบบ ${pairText(r.storedTop, r.storedBottom)}` }) : null,
+            r.reason ? h('span', { class: 't-sub', text: r.reason }) : null));
+      })))) : null,
+    h('p', { class: 'note', text: 'ผลจาก Telegram เติมเฉพาะงวดที่ยังไม่มี ไม่เขียนทับของเดิม ถ้าเว็บต้นทางกลับมาแล้วเลขต่างกัน ระบบใช้ของเว็บต้นทางและบันทึกในหน้า "การแก้ไขผล"' }));
+}
+
 function scraperPage(ctx) {
   const slot = h('div', { class: 'stack' }, skeleton(4));
   const render = ({ data }) => {
@@ -1023,6 +1085,7 @@ function scraperPage(ctx) {
       section({ title: 'สถานะ' }, healthLine(poll?.lastSuccessAt ?? null, ageSec !== null && ageSec <= data.source.staleAfterSec ? 'ok' : 'degraded'),
         h('p', { class: 'note', text: 'ระบบอ่านผลจากหน้าเว็บสาธารณะของเว็บต้นทาง ถ้าเว็บต้นทางเปลี่ยนหน้าตา ระบบจะหยุดเขียนข้อมูลและแจ้งข้อผิดพลาดที่นี่' })),
       section({ title: 'การดึงข้อมูลตอนนี้' }, workerState(data.scraper, data.source, ageSec)),
+      telegramSection(data.telegram),
       section({ title: 'ดึงผลวันนี้', sub: 'ตามเวลาออกผลของแต่ละหวย' }, kvList([
         ['สำเร็จล่าสุด', when(poll?.lastSuccessAt)],
         ['ผลรอบล่าสุด', POLL_STATS(poll?.lastStats)],
@@ -1143,7 +1206,7 @@ const ACTIONS = {
   'user.create': 'เพิ่มผู้ใช้', 'user.update': 'แก้ไขผู้ใช้', 'user.reset_password': 'รีเซ็ตรหัสผ่าน', 'user.reset_totp': 'ล้าง 2FA',
   'login.recovery_code': 'เข้าระบบด้วยรหัสสำรอง', 'me.recovery_codes': 'สร้างรหัสสำรองใหม่',
   'draw.corrected': 'เว็บต้นทางแก้ผล', 'draw.conflict': 'ผลที่ล็อกไม่ตรงกับต้นทาง', 'draw.override': 'แก้ผลและล็อก', 'draw.lock': 'ล็อกผล',
-  'draw.unlock': 'ปลดล็อกผล',
+  'draw.unlock': 'ปลดล็อกผล', 'draw.telegram': 'เติมผลจาก Telegram', 'draw.telegram_mismatch': 'Telegram อ่านได้ไม่ตรงกับในระบบ',
 };
 const FIELDS = { name: 'ชื่อ', role: 'สิทธิ์', isActive: 'สถานะ', allowedOrigins: 'เว็บที่อนุญาต', rateLimitPerMin: 'จำกัด/นาที' };
 function showValue(field, v) {
@@ -1160,6 +1223,7 @@ function changesText(details) {
     return [`${pairOf(details.from) ?? 'ไม่มีผล'} → ${pairOf(details.to)}`, details.reason ? `เหตุผล: ${details.reason}` : null].filter(Boolean).join(' · ');
   }
   if (pairOf(details.locked)) return `ล็อกไว้ ${pairOf(details.locked)} · ต้นทาง ${pairOf(details.source)}`;
+  if (pairOf(details.read)) return `Telegram อ่านได้ ${pairOf(details.read)} · ในระบบ ${pairOf(details.stored)}`;
   if (typeof details.left === 'number') return `เหลือรหัสสำรอง ${int(details.left)}`;
   const parts = Object.entries(details).filter(([k, v]) => FIELDS[k] && Array.isArray(v)).map(([k, [from, to]]) => `${FIELDS[k]}: ${showValue(k, from)} → ${showValue(k, to)}`);
   if (details.role && !Array.isArray(details.role)) parts.push(`สิทธิ์: ${showValue('role', details.role)}`);

@@ -12,6 +12,7 @@ import { createSyncHistory } from './jobs/sync-history.js';
 import { startScheduler } from './jobs/scheduler.js';
 import { createPollPlanner } from './jobs/poll-plan.js';
 import { SCRAPER_LEASE, publishedState } from './db/leases-repo.js';
+import { createTelegramReader } from './telegram/reader.js';
 import { createAuth } from './console/auth.js';
 import { createVault } from './lib/security.js';
 
@@ -38,6 +39,7 @@ async function main() {
 
   let app;
   let scheduler;
+  let telegram;
 
   if (config.role !== 'worker') {
     const auth = config.console.enabled
@@ -57,6 +59,8 @@ async function main() {
     const jobLog = log.child({ component: 'jobs' });
     const holder = `${os.hostname()}:${process.pid}:${randomBytes(3).toString('hex')}`;
     const lastHistory = (await repos.jobStatus.all()).find((j) => j.job === 'sync-history');
+    // the Telegram reader runs only while this worker holds the lease: one session must never be used twice
+    telegram = createTelegramReader({ config: config.telegram, repos, log: log.child({ component: 'telegram' }) });
     scheduler = startScheduler({
       jobs: {
         'poll-latest': createPollLatest({ fetcher, repos, log: jobLog }),
@@ -71,6 +75,8 @@ async function main() {
       planPoll: createPollPlanner({ repos, hotMs: s.pollIntervalMs, idleMs: s.idlePollIntervalMs }),
       fetcherState: fetcher.state,
       recovery,
+      onHeldChange: (held) => (held ? telegram.start() : telegram.stop()),
+      extraState: () => ({ telegram: telegram.state() }),
       lease: {
         acquire: (state) => repos.leases.acquire(SCRAPER_LEASE, holder, { ttlMs: LEASE_TTL_MS, now: new Date(), state }),
         release: () => repos.leases.release(SCRAPER_LEASE, holder),
@@ -93,6 +99,7 @@ async function main() {
     }, SHUTDOWN_TIMEOUT_MS);
     force.unref();
     try {
+      await telegram?.stop();
       await scheduler?.stop();
       await app?.close();
       await pool.end();

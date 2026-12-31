@@ -5,6 +5,7 @@ import { isValidDateString, todayBangkok } from '../lib/time.js';
 import { safeEqual } from '../lib/security.js';
 import { SCRAPER_LEASE } from '../db/leases-repo.js';
 import { compactStats } from '../jobs/stats.js';
+import { freshness } from '../lib/freshness.js';
 import { SLUG_RE } from '../source/exphuay-parse.js';
 
 const LOGIN_PER_MIN = 10;
@@ -28,8 +29,12 @@ const origins = { type: 'array', maxItems: 20, items: { type: 'string', maxLengt
 const rpm = { type: ['integer', 'null'], minimum: 1, maximum: 100000 };
 
 /** A draw as the console shows it: the public fields plus who locked it and what the source says. */
+/** A draw with where it came from (console only: 'source' | 'telegram' | 'manual'). */
+const withOrigin = (json, d) => ({ ...json, origin: d.origin ?? 'source' });
+
 const drawDetailJson = (d) => ({
   ...drawToJson(d),
+  origin: d.origin ?? 'source',
   locked: Boolean(d.locked),
   lockedAt: d.lockedAt ?? null,
   lockedBy: d.lockedBy ?? null,
@@ -143,6 +148,18 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
   const sourceOrigin = config.scraper.baseUrl;
   const sourceHost = new URL(sourceOrigin).host;
   const scrub = (value) => JSON.parse(JSON.stringify(value ?? null).replaceAll(sourceOrigin, '').replaceAll(sourceHost, 'source'));
+  const tg = config.telegram;
+  const tgConfigured = Boolean(tg.apiId && tg.apiHash && tg.channel);
+  /** The Telegram reader: what the worker reports, today's outcomes and the latest posts (never the channel name). */
+  const telegramView = async (lease) => {
+    if (!tg.channel) return { configured: false, fillIn: tg.fillIn, state: lease?.state?.telegram ?? null, today: null, recent: [] };
+    const since = new Date(`${todayBangkok(now())}T00:00:00+07:00`);
+    const [today, recent] = await Promise.all([
+      repos.telegramPosts.summary({ channel: tg.channel, since }), repos.telegramPosts.recent({ channel: tg.channel, limit: 10 }),
+    ]);
+    const view = { configured: tgConfigured, fillIn: tg.fillIn, state: lease?.state?.telegram ?? null, today, recent: recent.map(({ channel, ...r }) => r) };
+    return JSON.parse(JSON.stringify(view).replaceAll(tg.channel, 'channel'));
+  };
   const jobsView = (jobs) => scrub(jobs.map((j) => ({ ...j, lastStats: compactStats(j.lastStats) })));
   /** Which worker fetches and what it is doing (published by its heartbeat), or null. */
   const scraperView = (lease) => (lease
@@ -219,20 +236,24 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
 
   route('GET', '/overview', authed(), async () => {
     const date = todayBangkok(now());
-    const [counts, rawJobs, draws, today, keys, recent, conflicts, lease] = await Promise.all([
+    const dayAgo = new Date(now().getTime() - 86_400_000);
+    const [counts, rawJobs, draws, today, keys, recent, conflicts, lease, lastResultAt, tgMismatches] = await Promise.all([
       repos.lotteries.counts(), repos.jobStatus.all(), repos.draws.count(), repos.draws.byDate(date), repos.apiKeys.list(),
       repos.draws.revisions({ page: 1, limit: 10 }), repos.draws.conflictsList(), repos.leases.get(SCRAPER_LEASE),
+      repos.draws.latestResultAt({ since: todayBangkok(dayAgo) }),
+      tg.channel ? repos.telegramPosts.openMismatches({ channel: tg.channel, since: dayAgo }) : [],
     ]);
     const jobs = jobsView(rawJobs);
     const since = now().getTime() - RECENT_CORRECTION_DAYS * 86_400_000;
     const byJob = Object.fromEntries(jobs.map((j) => [j.job, j]));
     const lastPollAt = byJob['poll-latest']?.lastSuccessAt ?? null;
-    const lastPollAgeSec = lastPollAt ? Math.max(0, Math.round((now() - new Date(lastPollAt)) / 1000)) : null;
+    const fresh = freshness({ lastPollAt, lastResultAt, staleAfterSec: config.scraper.staleAfterSec, now: now() });
     return {
       ok: true,
       data: {
         date,
-        health: { status: lastPollAgeSec === null || lastPollAgeSec > config.scraper.staleAfterSec ? 'degraded' : 'ok', lastPollAt, lastPollAgeSec },
+        // ok while the poll works, or while results keep arriving another way (via: 'results', e.g. Telegram)
+        health: { status: fresh.status, via: fresh.via, lastPollAt, lastPollAgeSec: fresh.lastPollAgeSec, lastResultAt, lastResultAgeSec: fresh.lastResultAgeSec },
         jobs: byJob,
         scraper: scraperView(lease),
         counts: {
@@ -240,7 +261,11 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
           keysActive: keys.filter((k) => k.isActive).length,
           requests: keys.reduce((sum, k) => sum + k.requestCount, 0),
         },
-        today: today.map(resultToJson),
+        today: today.map((r) => withOrigin(resultToJson(r), r)),
+        telegramMismatches: tgMismatches.map((m) => ({
+          slug: m.lotterySlug, name: m.name, flag: m.flag ?? null, drawDate: m.drawDate, postedAt: m.postedAt,
+          topNumber: m.topNumber, bottomNumber: m.bottomNumber, storedTop: m.storedTop, storedBottom: m.storedBottom,
+        })),
         corrections: recent.items.filter((r) => new Date(r.at).getTime() >= since).map(revisionToJson),
         conflicts: conflicts.map(conflictToJson),
       },
@@ -254,7 +279,7 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
     const date = req.query.date ?? todayBangkok(now());
     if (!isValidDateString(date)) throw new ApiError(400, 'INVALID_REQUEST', 'วันที่ไม่ถูกต้อง (YYYY-MM-DD)');
     const rows = await repos.draws.byDate(date, { type: req.query.type });
-    return { ok: true, data: { date, results: rows.map(resultToJson) } };
+    return { ok: true, data: { date, results: rows.map((r) => withOrigin(resultToJson(r), r)) } };
   });
 
   route('GET', '/lotteries', authed(), async () => {
@@ -356,6 +381,7 @@ export function registerConsoleApi(app, { config, repos, auth, now = () => new D
         jobs: jobsView(jobs),
         counts,
         scraper: scraperView(lease),
+        telegram: await telegramView(lease),
         // timing only: the console never names the data source
         source: {
           pollIntervalSec: config.scraper.pollIntervalMs / 1000,
