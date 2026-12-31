@@ -7,6 +7,7 @@ import { runMigrations } from './db/migrate.js';
 import { createRepos } from './db/index.js';
 import { buildApp } from './api/app.js';
 import { startWorker } from './jobs/worker.js';
+import { createStatusKeeper } from './jobs/lottery-status.js';
 import { WORKER_LEASE } from './db/leases-repo.js';
 import { createTelegramReader } from './telegram/reader.js';
 import { createAuth } from './console/auth.js';
@@ -36,6 +37,7 @@ async function main() {
   let app;
   let worker;
   let telegram;
+  let status;
 
   if (config.role !== 'worker') {
     const auth = config.console.enabled
@@ -51,9 +53,15 @@ async function main() {
     const holder = `${os.hostname()}:${process.pid}:${randomBytes(3).toString('hex')}`;
     // the Telegram reader runs only while this worker holds the lease: one session must never be used twice
     telegram = createTelegramReader({ config: config.telegram, repos, log: log.child({ component: 'telegram' }) });
+    // lotteries open/close by their results (hourly, on the worker only)
+    status = createStatusKeeper({ repos, log: log.child({ component: 'status' }) });
     worker = startWorker({
       log: log.child({ component: 'worker' }),
-      onHeldChange: (held) => (held ? telegram.start() : telegram.stop()),
+      onHeldChange: (held) => {
+        if (held) status.start();
+        else status.stop();
+        return held ? telegram.start() : telegram.stop();
+      },
       extraState: () => ({ telegram: telegram.state() }),
       lease: {
         acquire: (state) => repos.leases.acquire(WORKER_LEASE, holder, { ttlMs: LEASE_TTL_MS, now: new Date(), state }),
@@ -74,6 +82,7 @@ async function main() {
     }, SHUTDOWN_TIMEOUT_MS);
     force.unref();
     try {
+      status?.stop();
       await telegram?.stop();
       await worker?.stop();
       await app?.close();

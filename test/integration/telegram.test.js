@@ -74,6 +74,50 @@ describe('telegram storage', { skip: skipIfNoDb }, () => {
     });
   });
 
+  test('correctFromTelegram: replaces an unlocked Telegram result still holding the expected numbers; recentFull lists full numbers', async () => {
+    await withRollback(pool, async (conn) => {
+      const { lotteries, draws } = createRepos(conn);
+      await lotteries.upsertMany([lottery('zz-test-cf')]);
+      await draws.fillIn({ slug: 'zz-test-cf', drawDate: '2026-12-31', drawTime: '16:00', topNumber: '657', bottomNumber: '08' });
+      const fix = (expected) => draws.correctFromTelegram({ slug: 'zz-test-cf', drawDate: '2026-12-31', topNumber: '98657', bottomNumber: '98', expected });
+      assert.equal(await fix({ top: '657', bottom: '09' }), 'unchanged', 'it changed meanwhile: left alone');
+      assert.equal(await fix({ top: '657', bottom: '08' }), 'corrected');
+      const d = await draws.get('zz-test-cf', '2026-12-31');
+      assert.deepEqual([d.topNumber, d.bottomNumber, d.revision, d.origin], ['98657', '98', 2, 'telegram']);
+      const rev = (await draws.revisions({ slug: 'zz-test-cf', page: 1, limit: 5 })).items[0];
+      assert.deepEqual([rev.oldTop, rev.oldBottom, rev.newTop, rev.newBottom, rev.origin], ['657', '08', '98657', '98', 'telegram']);
+      assert.ok((await draws.recentFull()).some((r) => r.slug === 'zz-test-cf' && r.top === '98657' && r.bottom === '98'));
+      await draws.override('zz-test-cf', '2026-12-30', { top: '657', bottom: '08', reason: 'ทีมแก้', actor: { id: null, email: 'zz@example.com' } });
+      assert.equal(await draws.correctFromTelegram({ slug: 'zz-test-cf', drawDate: '2026-12-30', topNumber: '98657', bottomNumber: '98', expected: { top: '657', bottom: '08' } }),
+        'unchanged', 'a result the team set is never touched');
+    });
+  });
+
+  test('syncActive: a lottery with a result since the date is open, one without is closed; the changes are named', async () => {
+    await withRollback(pool, async (conn) => {
+      const { lotteries, draws } = createRepos(conn);
+      await lotteries.upsertMany([{ ...lottery('zz-test-on'), isActive: false }, { ...lottery('zz-test-gone'), isActive: true }]);
+      await draws.fillIn({ slug: 'zz-test-on', drawDate: '2026-12-30', drawTime: '16:00', topNumber: '484', bottomNumber: '80' });
+      await draws.fillIn({ slug: 'zz-test-gone', drawDate: '2026-10-01', drawTime: '16:00', topNumber: '111', bottomNumber: '22' });
+      const r = await lotteries.syncActive({ since: '2026-11-26' });
+      assert.ok(r.opened.includes('ทดสอบ zz-test-on') && r.closed.includes('ทดสอบ zz-test-gone'), JSON.stringify(r));
+      assert.deepEqual([(await lotteries.get('zz-test-on')).isActive, (await lotteries.get('zz-test-gone')).isActive], [true, false]);
+      const again = await lotteries.syncActive({ since: '2026-11-26' });
+      assert.ok(!again.opened.includes('ทดสอบ zz-test-on') && !again.closed.includes('ทดสอบ zz-test-gone'), 'nothing to change the second time');
+    });
+  });
+
+  test('storedBy: the post whose reading a result came from', async () => {
+    await withRollback(pool, async (conn) => {
+      const { telegramPosts } = createRepos(conn);
+      const t = (min) => new Date(Date.UTC(2026, 11, 31, 3, min));
+      await telegramPosts.record({ channel: CH, messageId: 31, postedAt: t(1), status: 'inserted', lotterySlug: 'zz-x', drawDate: '2026-12-31', topNumber: '011', bottomNumber: '81' });
+      await telegramPosts.record({ channel: CH, messageId: 32, postedAt: t(2), status: 'mismatch', lotterySlug: 'zz-x', drawDate: '2026-12-31', topNumber: '911', bottomNumber: '81' });
+      assert.deepEqual(await telegramPosts.storedBy({ slug: 'zz-x', drawDate: '2026-12-31' }), { channel: CH, messageId: 31 });
+      assert.equal(await telegramPosts.storedBy({ slug: 'zz-x', drawDate: '2026-12-30' }), null);
+    });
+  });
+
   test('shortReadings: posts read as 3 digits (stored or confirmed) since a time, with their lottery', async () => {
     await withRollback(pool, async (conn) => {
       const { telegramPosts } = createRepos(conn);

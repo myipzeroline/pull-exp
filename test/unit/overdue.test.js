@@ -29,8 +29,9 @@ test('past its draw time + 30 min without a result is overdue; before that, on d
   });
   assert.deepEqual(items.map((i) => [i.slug, i.drawDate, i.drawTime, i.lateMin]), [
     ['daily', '2026-12-31', '20:30', 45],
+    ['off', '2026-12-31', '19:00', 135],
     ['dji', '2026-12-30', '04:00', 1035],
-  ], 'newest first');
+  ], 'newest first; "off" is only a flag from the old source: it still draws, so it is checked');
   assert.deepEqual(holidays, []);
   assert.equal(items[0].name, 'หวย daily');
 });

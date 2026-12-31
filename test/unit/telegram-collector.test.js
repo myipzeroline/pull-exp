@@ -7,12 +7,13 @@ const bkk = (s) => new Date(`${s}+07:00`);
 const LOTTERIES = [
   { slug: 'hs-vip-m', nameTh: 'ฮั่งเส็ง VIP เช้า', drawTime: '10:35', isActive: true },
   { slug: 'hs-st-m', nameTh: 'หุ้นฮั่งเส็ง ST เช้า', drawTime: '11:00', isActive: true },
+  { slug: 'hn-special', nameTh: 'ฮานอยเฉพาะกิจ', drawTime: '16:30', isActive: false }, // marked off by the old source, still drawing
 ];
 const CARD = (title, top, bottom) => `${title}\n3ตัวบน ${top}\n2ตัวล่าง ${bottom}\nผลรางวัลโดย example.com`;
 const post = (id, text, at = '2026-12-31T10:36:00', hasPhoto = true, extra = {}) => ({ id, date: bkk(at), hasPhoto, text, channel: 'chan', caption: '', ...extra });
 
-function fakes({ fillIn = true, stored = {}, now = undefined, channels = ['chan'], compareOnly = [], topLen = 3 } = {}) {
-  const calls = { forwarded: [], replies: [], fillIn: [], complete: [], history: [], latest: [], since: [], audit: [], intervals: 0 };
+function fakes({ fillIn = true, stored = {}, now = undefined, channels = ['chan'], compareOnly = [], topLen = 3, fullHistory = [] } = {}) {
+  const calls = { forwarded: [], replies: [], fillIn: [], complete: [], correct: [], history: [], latest: [], since: [], audit: [], intervals: 0 };
   // posts of the first channel are keyed by message id alone (most tests use one channel), others by "channel:id"
   const key = (channel, id) => (channel === 'chan' ? id : `${channel}:${id}`);
   const posts = new Map();
@@ -32,9 +33,18 @@ function fakes({ fillIn = true, stored = {}, now = undefined, channels = ['chan'
   const reader = { read: async (buf) => { const text = buf.toString(); return { text, title: text.split('\n')[0].endsWith('BAND') ? null : null, confidence: 90 }; } };
   const repos = {
     audit: { record: async (e) => { calls.audit.push(e); } },
-    lotteries: { list: async () => LOTTERIES },
+    lotteries: { list: async ({ activeOnly = false } = {}) => (activeOnly ? LOTTERIES.filter((l) => l.isActive) : LOTTERIES) },
     draws: {
       shapes: async () => new Map([['hs-vip-m', { topLen, bottomLen: 2 }], ['hs-st-m', { topLen, bottomLen: 2 }]]),
+      recentFull: async () => fullHistory,
+      correctFromTelegram: async (d) => {
+        calls.correct.push(d);
+        const k = `${d.slug}|${d.drawDate}`;
+        const cur = draws.get(k);
+        if (!cur || cur.origin !== 'telegram' || cur.topNumber !== d.expected.top || cur.bottomNumber !== d.expected.bottom) return 'unchanged';
+        draws.set(k, { ...cur, topNumber: d.topNumber, bottomNumber: d.bottomNumber });
+        return 'corrected';
+      },
       publishTimes: async () => [],
       get: async (slug, date) => draws.get(`${slug}|${date}`) ?? null,
       fillIn: async (d) => {
@@ -62,6 +72,10 @@ function fakes({ fillIn = true, stored = {}, now = undefined, channels = ['chan'
       },
       unstored: async ({ channel, since, statuses }) => [...posts.values()]
         .filter((p) => (p.channel ?? 'chan') === channel && statuses.includes(p.status) && p.postedAt >= since).map((p) => p.messageId).sort((a, b) => a - b),
+      storedBy: async ({ slug, drawDate }) => {
+        const p = [...posts.values()].reverse().find((x) => x.lotterySlug === slug && x.drawDate === drawDate && ['inserted', 'upgraded', 'corrected'].includes(x.status));
+        return p ? { channel: p.channel ?? 'chan', messageId: p.messageId } : null;
+      },
       shortReadings: async ({ channel, since }) => [...posts.values()]
         .filter((p) => (p.channel ?? 'chan') === channel && ['confirmed', 'inserted'].includes(p.status) && p.topNumber?.length === 3 && p.postedAt >= since)
         .map((p) => ({ id: p.messageId, slug: p.lotterySlug })),
@@ -310,6 +324,62 @@ describe('telegram collector', () => {
     assert.deepEqual(f.calls.byIds, [70]);
     assert.equal(f.posts.get(70).status, 'upgraded');
     await f.collector.stop();
+  });
+
+  // 30 past draws where 2 ตัวล่าง is always digits 1–2 of the full number
+  const LAO_RULE = Array.from({ length: 30 }, (_, i) => { const top = String(30000 + i * 211); return { slug: 'hs-vip-m', top, bottom: top.slice(0, 2) }; });
+
+  test('a verified reading corrects a stored Telegram result that nothing confirms (e.g. "o8" read as 08 by an older rule)', async () => {
+    const f = fakes({ topLen: 5, fullHistory: LAO_RULE, stored: { 'hs-vip-m|2026-12-31': { topNumber: '657', bottomNumber: '08', origin: 'telegram' } } });
+    await f.collector.handle(post(80, FULL('ฮังเสิง VIP เชซ้า', '9 8 6 57', '657', '98')));
+    assert.equal(f.posts.get(80).status, 'corrected');
+    assert.deepEqual(f.calls.correct.map((d) => [d.topNumber, d.bottomNumber, d.expected.top, d.expected.bottom]), [['98657', '98', '657', '08']]);
+    assert.deepEqual([f.draws.get('hs-vip-m|2026-12-31').topNumber, f.draws.get('hs-vip-m|2026-12-31').bottomNumber], ['98657', '98']);
+    assert.ok(f.calls.audit.some((e) => e.action === 'draw.telegram_correct'));
+    assert.match(f.calls.replies[0].text, /^\[แก้ผลอัตโนมัติ\]/);
+  });
+
+  test('without a rule to check it, or against a result the team set, a different reading only raises the alarm', async () => {
+    const hanoi = fakes({ topLen: 5, stored: { 'hs-vip-m|2026-12-31': { topNumber: '613', bottomNumber: '01', origin: 'telegram' } } });
+    await hanoi.collector.handle(post(81, FULL('ฮังเสิง VIP เชซ้า', '2 8 6 1 3', '613', '91')));
+    assert.deepEqual([hanoi.posts.get(81).status, hanoi.calls.correct.length], ['mismatch', 0], 'no rule for 2 ตัวล่าง: the team decides');
+    const team = fakes({ topLen: 5, fullHistory: LAO_RULE, stored: { 'hs-vip-m|2026-12-31': { topNumber: '657', bottomNumber: '08', origin: 'manual' } } });
+    await team.collector.handle(post(82, FULL('ฮังเสิง VIP เชซ้า', '9 8 6 57', '657', '98')));
+    assert.deepEqual([team.posts.get(82).status, team.calls.correct.length], ['mismatch', 0]);
+  });
+
+  test('after a restart, a recent mismatch is read once more (a newer rule may resolve it)', async () => {
+    const f = fakes({ now: () => bkk('2026-12-31T12:00:00') });
+    f.posts.set(83, { messageId: 83, channel: 'chan', postedAt: bkk('2026-12-31T10:36:00'), status: 'mismatch' });
+    f.adapter.byIds = async (_channel, ids) => { f.calls.byIds = ids; return []; };
+    await f.collector.start();
+    assert.deepEqual(f.calls.byIds, [83]);
+    await f.collector.stop();
+  });
+
+  test('a stored Telegram result whose own post no longer reads that way (an "o" is now unreadable) gives way to the other channel', async () => {
+    const f = fakes({ channels: ['chan', 'chan2'], stored: { 'hs-st-m|2026-12-31': { topNumber: '011', bottomNumber: '81', origin: 'telegram' } } });
+    f.posts.set(90, { messageId: 90, channel: 'chan', postedAt: bkk('2026-12-31T11:00:30'), status: 'inserted', lotterySlug: 'hs-st-m', drawDate: '2026-12-31', topNumber: '011', bottomNumber: '81' });
+    f.adapter.byIds = async (channel, ids) => (channel === 'chan' && ids.includes(90) ? [post(90, CARD('หุ้นฮั่งเส็ง ST เช้า', 'o11', '81'), '2026-12-31T11:00:30')] : []);
+    await f.collector.handle(post(91, CARD('หุ้นฮั่งเส็ง ST เช้า', '911', '81'), '2026-12-31T11:02:00', true, { channel: 'chan2' }));
+    assert.equal(f.posts.get('chan2:91').status, 'corrected');
+    assert.deepEqual(f.calls.correct.map((d) => [d.topNumber, d.expected.top]), [['911', '011']]);
+    assert.equal(f.draws.get('hs-st-m|2026-12-31').topNumber, '911');
+  });
+
+  test('when the post that stored the result still reads the same, two posts disagree: the team decides', async () => {
+    const f = fakes({ channels: ['chan', 'chan2'], stored: { 'hs-st-m|2026-12-31': { topNumber: '011', bottomNumber: '81', origin: 'telegram' } } });
+    f.posts.set(92, { messageId: 92, channel: 'chan', postedAt: bkk('2026-12-31T11:00:30'), status: 'inserted', lotterySlug: 'hs-st-m', drawDate: '2026-12-31', topNumber: '011', bottomNumber: '81' });
+    f.adapter.byIds = async () => [post(92, CARD('หุ้นฮั่งเส็ง ST เช้า', '011', '81'), '2026-12-31T11:00:30')];
+    await f.collector.handle(post(93, CARD('หุ้นฮั่งเส็ง ST เช้า', '911', '81'), '2026-12-31T11:02:00', true, { channel: 'chan2' }));
+    assert.deepEqual([f.posts.get('chan2:93').status, f.calls.correct.length], ['mismatch', 0]);
+  });
+
+  test('a lottery marked off (by the old source) but still drawing is read like any other', async () => {
+    const f = fakes();
+    await f.collector.handle(post(95, CARD('ผ example.com', '627', '42'), '2026-12-31T17:10:00', true,
+      { caption: 'ผลหวยฮานอยเฉพาะกิจออกแล้ว\nงวดวันที่ 31 ธันวาคม 2569' }));
+    assert.deepEqual([f.posts.get(95).status, f.posts.get(95).lotterySlug], ['inserted', 'hn-special']);
   });
 });
 

@@ -15,7 +15,7 @@ export const lotterySchema = {
     flag: nullableString,
     drawTime: { ...nullableString, description: 'HH:MM, Asia/Bangkok' },
     sourceUrl: nullableString,
-    isActive: { type: 'boolean' },
+    isActive: { type: 'boolean', description: 'true while the lottery had a result in the last 35 days (updated hourly)' },
   },
 };
 

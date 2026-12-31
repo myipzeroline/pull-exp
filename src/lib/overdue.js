@@ -20,7 +20,7 @@ export function expectedWeekdays(rows) {
 }
 
 /**
- * Overdue = an active lottery that draws on that weekday, whose draw time passed more than `graceMin` ago (within the
+ * Overdue = a lottery that draws on that weekday (judged by its results, not by the old "off" flag), whose draw time passed more than `graceMin` ago (within the
  * last `windowHours`), with no stored result for its draw date (`offsets`: -1 for draws after midnight labelled the day
  * before). Stock lotteries of a day that mostly have no result are reported once as a probable market holiday.
  * @returns {{ items: object[], holidays: { type, day, count, due, names }[] }}
@@ -32,7 +32,7 @@ export function overdueDraws({ lotteries, weekdays, offsets, stored, now, graceM
   for (const l of lotteries) {
     const m = /^(\d{2}):(\d{2})/.exec(l.drawTime ?? '');
     const counts = weekdays.get(l.slug);
-    if (!l.isActive || !m || !counts) continue;
+    if (!m || !counts) continue;
     for (const day of [shiftDate(today, -1), today]) {
       const dueAt = Date.parse(`${day}T${m[1]}:${m[2]}:00+07:00`);
       if (dueAt + graceMin * 60_000 > t || t - dueAt > windowHours * 3_600_000) continue;

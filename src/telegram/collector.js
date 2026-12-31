@@ -2,7 +2,7 @@
 // Several channels check each other: the first reading of a draw is stored, later ones confirm it (or complete a 3-digit
 // number with the full one), and a different reading is flagged for the team — never written over.
 import { cleanTitle, parseCaption, parseCard } from './card.js';
-import { compare, learnDateOffsets, matchLottery, toDraw } from './match.js';
+import { compare, learnBottomRules, learnDateOffsets, matchLottery, toDraw } from './match.js';
 
 const CONTEXT_TTL_MS = 3_600_000; // lotteries, number shapes and date labelling are re-read hourly
 const CATCH_UP_WINDOW_MS = 24 * 3_600_000; // every start reads the posts of the last 24 h it never saw (not the whole channel)
@@ -40,9 +40,10 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
 
   async function ctx() {
     if (context && now().getTime() - context.at < CONTEXT_TTL_MS) return context;
-    const lotteries = await repos.lotteries.list({ activeOnly: true });
-    const [shapes, times] = await Promise.all([repos.draws.shapes(), repos.draws.publishTimes()]);
-    context = { at: now().getTime(), lotteries, shapes, offsets: learnDateOffsets(times, lotteries) };
+    // every lottery: "off" is a flag left by the old source, and those lotteries still draw (14 of the last 14 days, some)
+    const lotteries = await repos.lotteries.list();
+    const [shapes, times, full] = await Promise.all([repos.draws.shapes(), repos.draws.publishTimes(), repos.draws.recentFull?.() ?? []]);
+    context = { at: now().getTime(), lotteries, shapes, offsets: learnDateOffsets(times, lotteries), bottomRules: learnBottomRules(full) };
     return context;
   }
 
@@ -59,7 +60,7 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
     const title = caption?.name ?? card.title;
     if (m.reason) return { outcome: 'skipped', reason: m.reason, title, ocrText };
     const lottery = c.lotteries.find((l) => l.slug === m.slug);
-    const r = toDraw(card, lottery, c.shapes.get(m.slug), c.offsets.get(m.slug) ?? 0, m.drawAt);
+    const r = toDraw(card, lottery, c.shapes.get(m.slug), c.offsets.get(m.slug) ?? 0, m.drawAt, c.bottomRules.get(m.slug));
     if (r.reason) return { outcome: r.pending ? 'pending' : 'skipped', reason: r.reason, title, slug: m.slug, name: m.name, ocrText };
     if (caption?.date) {
       if (daysApart(caption.date, r.draw.drawDate) > 1) {
@@ -68,7 +69,7 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
       r.draw.drawDate = caption.date; // the channel's own label, e.g. for a draw after midnight
     }
     const stored = await repos.draws.get(r.draw.slug, r.draw.drawDate);
-    return { outcome: compare(r.draw, stored), title, slug: m.slug, name: m.name, draw: r.draw, stored, ocrText };
+    return { outcome: compare(r.draw, stored), title, slug: m.slug, name: m.name, draw: r.draw, verified: Boolean(r.verified), stored, ocrText };
   }
 
   function replyText(status, read) {
@@ -76,6 +77,7 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
     switch (status) {
       case 'inserted': return `[บันทึกแล้ว] ${what}`;
       case 'upgraded': return `[เติมเลขเต็ม] ${what} (เดิม ${read.stored.topNumber})`;
+      case 'corrected': return `[แก้ผลอัตโนมัติ] ${what} (เดิม ${pair(read.stored.topNumber, read.stored.bottomNumber)})`;
       case 'read': return `[อ่านได้ ยังไม่บันทึก] ${what}`;
       case 'confirmed': return `[ตรงกับที่มี] ${what}`;
       case 'mismatch': return `[ไม่ตรง] ${what} แต่ในระบบเป็น ${pair(read.stored.topNumber, read.stored.bottomNumber)} (ไม่ได้แก้ของเดิม)`;
@@ -110,6 +112,12 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
     if (status === 'longer') {
       status = writes(channel) ? ((await repos.draws.complete(read.draw)) === 'completed' ? 'upgraded' : 'confirmed') : 'read';
     }
+    if (status === 'mismatch' && writes(channel) && await outweighs(read, post)) {
+      const done = await repos.draws.correctFromTelegram({
+        ...read.draw, expected: { top: read.stored.topNumber, bottom: read.stored.bottomNumber }, reason: read.why,
+      });
+      if (done === 'corrected') status = 'corrected';
+    }
     await repos.telegramPosts.record({
       ...base, status, reason: read.reason ?? null, title: read.title ?? null, lotterySlug: read.slug ?? null,
       drawDate: read.draw?.drawDate ?? null, topNumber: read.draw?.topNumber ?? null, bottomNumber: read.draw?.bottomNumber ?? null,
@@ -130,6 +138,13 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
         details: { from: { top: read.stored.topNumber, bottom: read.stored.bottomNumber }, to: read2 },
       });
     }
+    if (status === 'corrected') {
+      log.info({ slug: read.slug, drawDate: read.draw.drawDate }, 'corrected a stored telegram result with a better reading');
+      await repos.audit?.record({
+        actor: null, action: 'draw.telegram_correct', target,
+        details: { from: { top: read.stored.topNumber, bottom: read.stored.bottomNumber }, to: read2, reason: read.why },
+      });
+    }
     if (status === 'mismatch') {
       log.warn({ slug: read.slug, drawDate: read.draw.drawDate }, 'telegram result differs from the stored one');
       await repos.audit?.record({
@@ -142,6 +157,30 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
     state.handled += 1;
     if (!source.lastPostAt || post.date > source.lastPostAt) source.lastPostAt = post.date;
     if (!state.lastPostAt || post.date > state.lastPostAt) state.lastPostAt = post.date;
+  }
+
+  /**
+   * Should this reading replace a different stored Telegram result (never one the team set)? Yes when it is verified by
+   * the lottery's 2 ตัวล่าง rule and the stored one is not, or when the post the stored result came from no longer
+   * reads that way under today's rules (e.g. an "o" read as 0 by an older rule). Two posts that still disagree: no.
+   */
+  async function outweighs(read, post) {
+    const { stored } = read;
+    if (!stored || stored.origin !== 'telegram' || stored.locked) return false;
+    const rule = (await ctx()).bottomRules.get(read.slug);
+    const storedVerified = Boolean(rule && stored.topNumber.length === rule.len && stored.bottomNumber === stored.topNumber.slice(rule.at, rule.at + 2));
+    if (read.verified && !storedVerified) {
+      read.why = 'อ่านจากรูปได้ตรงกับกฎ 2 ตัวล่างของหวยนี้ (ค่าเดิมตรวจไม่ได้)';
+      return true;
+    }
+    const origin = await repos.telegramPosts.storedBy?.({ slug: read.slug, drawDate: read.draw.drawDate });
+    if (!origin || (origin.channel === (post.channel ?? channels[0]) && origin.messageId === post.id)) return false;
+    const [again] = await adapter.byIds(origin.channel, [origin.messageId]).catch(() => []);
+    if (!again) return false;
+    const reread = await readPost(again).catch(() => null);
+    if (reread?.draw && reread.draw.topNumber === stored.topNumber && reread.draw.bottomNumber === stored.bottomNumber) return false;
+    read.why = 'โพสต์ที่ให้ค่าเดิม อ่านด้วยกฎปัจจุบันแล้วไม่ได้ค่านั้นอีก';
+    return true;
   }
 
   /** Handle a post once, one at a time, in arrival order. */
@@ -172,7 +211,7 @@ export function createTelegramCollector({ adapter, reader, repos, log, config, t
 
   /** Read again, once, what an earlier run could not store (only read while it could not write, or skipped by older rules). */
   async function retryUnstored(channel) {
-    const statuses = writes(channel) ? ['read', 'skipped'] : ['skipped'];
+    const statuses = writes(channel) ? ['read', 'skipped', 'mismatch'] : ['skipped'];
     const since = new Date(now().getTime() - RETRY_WINDOW_MS);
     const ids = await repos.telegramPosts.unstored({ channel, since, statuses });
     // read as 3 digits for a lottery that keeps 5–6: a better reader may now get the full number from the same card

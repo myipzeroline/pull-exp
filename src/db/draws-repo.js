@@ -302,6 +302,40 @@ export function createDrawsRepo(db) {
       });
     },
 
+    /**
+     * Replace a Telegram result (never one the team set) that still holds `expected`, with a reading shown to be better.
+     * @returns {Promise<'corrected'|'unchanged'>}
+     */
+    async correctFromTelegram({ slug, drawDate, topNumber, bottomNumber, expected, reason = null, now = new Date() }) {
+      return withTx(async (q) => {
+        const [rows] = await q.query(
+          `SELECT top_number AS topNumber, bottom_number AS bottomNumber, origin, locked FROM draws ${where} FOR UPDATE`,
+          [slug, drawDate],
+        );
+        const cur = rows[0];
+        if (!cur || cur.origin !== 'telegram' || cur.locked || cur.topNumber !== expected.top || cur.bottomNumber !== expected.bottom) return 'unchanged';
+        await q.query(`UPDATE draws SET top_number = ?, bottom_number = ?, revision = revision + 1, corrected_at = ? ${where}`,
+          [topNumber, bottomNumber, now, slug, drawDate]);
+        await addRevision({
+          slug, drawDate, from: nums(cur.topNumber, cur.bottomNumber), to: nums(topNumber, bottomNumber), origin: 'telegram',
+          reason: reason ?? 'แก้อัตโนมัติจากโพสต์ Telegram ที่ตรวจสอบได้', at: now,
+        }, q);
+        return 'corrected';
+      });
+    },
+
+    /** The last 30 full-number draws of every lottery: [{ slug, top, bottom }] (to learn how its 2 ตัวล่าง relates). */
+    async recentFull() {
+      const [rows] = await db.query(
+        `SELECT slug, top, bottom FROM (
+           SELECT lottery_slug AS slug, top_number AS top, bottom_number AS bottom,
+                  ROW_NUMBER() OVER (PARTITION BY lottery_slug ORDER BY draw_date DESC) AS rn
+           FROM draws WHERE CHAR_LENGTH(top_number) > 3) t
+         WHERE rn <= 30`,
+      );
+      return rows;
+    },
+
     /** Results per lottery and weekday (0 = Sunday) for draw dates in [from, to). */
     async weekdayCounts({ from, to }) {
       const [rows] = await db.query(

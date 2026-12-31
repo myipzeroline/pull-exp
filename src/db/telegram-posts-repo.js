@@ -1,6 +1,6 @@
 const COLUMNS = `channel, message_id AS messageId, posted_at AS postedAt, status, reason, title, lottery_slug AS lotterySlug,
   draw_date AS drawDate, top_number AS topNumber, bottom_number AS bottomNumber, stored_top AS storedTop, stored_bottom AS storedBottom`;
-const STATUSES = ['inserted', 'upgraded', 'confirmed', 'read', 'mismatch', 'pending', 'skipped'];
+const STATUSES = ['inserted', 'upgraded', 'corrected', 'confirmed', 'read', 'mismatch', 'pending', 'skipped'];
 
 /** Telegram result posts and what was done with each (one row per channel message). */
 export function createTelegramPostsRepo(db) {
@@ -45,6 +45,16 @@ export function createTelegramPostsRepo(db) {
         [channel, since, statuses, limit],
       );
       return rows.map((r) => Number(r.id));
+    },
+
+    /** The post whose reading a draw's result came from (stored, completed or corrected by it), or null. */
+    async storedBy({ slug, drawDate }) {
+      const [rows] = await db.query(
+        `SELECT channel, message_id AS messageId FROM telegram_posts
+         WHERE lottery_slug = ? AND draw_date = ? AND status IN ('inserted', 'upgraded', 'corrected') ORDER BY updated_at DESC LIMIT 1`,
+        [slug, drawDate],
+      );
+      return rows[0] ? { channel: rows[0].channel, messageId: Number(rows[0].messageId) } : null;
     },
 
     /** Posts since `since` stored or confirmed with a 3-digit reading: [{ id, slug }] (the caller knows which keep more). */

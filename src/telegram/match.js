@@ -74,7 +74,32 @@ export function matchLottery(titles, postedAt, lotteries) {
  * Numbers checked against the lottery's usual shape, and the draw date as our data labels it.
  * @returns {{ draw: { slug, drawDate, drawTime, topNumber, bottomNumber } } | { reason: string }}
  */
-export function toDraw(card, lottery, shape, offset, drawAt) {
+/**
+ * For lotteries whose 2 ตัวล่าง is always the same two digits of the full number (e.g. digits 1–2 of a Lao prize):
+ * Map slug → { at, len }, learned from their last draws { slug, top, bottom } (at least 10, 95 % or more agreeing).
+ */
+export function learnBottomRules(rows) {
+  const bySlug = new Map();
+  for (const r of rows) {
+    if (r.top?.length > 3) bySlug.set(r.slug, [...(bySlug.get(r.slug) ?? []), r]);
+  }
+  const out = new Map();
+  for (const [slug, list] of bySlug) {
+    const len = list[0].top.length;
+    const same = list.filter((r) => r.top.length === len);
+    if (same.length < 10) continue;
+    for (let at = 0; at + 2 <= len; at++) {
+      if (same.filter((r) => r.top.slice(at, at + 2) === r.bottom).length / same.length >= 0.95) {
+        out.set(slug, { at, len });
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/** `rule`: the lottery's 2 ตัวล่าง rule (learnBottomRules); a reading that follows it is `verified` (its boxes agree). */
+export function toDraw(card, lottery, shape, offset, drawAt, rule = null) {
   const f = card.fields ?? {};
   const topLen = shape?.topLen ?? 3;
   const bottomLen = shape?.bottomLen ?? 2;
@@ -87,10 +112,15 @@ export function toDraw(card, lottery, shape, offset, drawAt) {
   if (top.length !== (full ? topLen : 3)) return { reason: `เลขบน ${top.length} หลัก ไม่ตรงกับที่หวยนี้ใช้ (${full ? topLen : 3} หลัก)` };
   if (f.top3 && top.length > 3 && top.slice(-3) !== f.top3) return { reason: 'เลขบนกับ 3 ตัวบนไม่ตรงกัน' };
   if (f.top2 && top.slice(-2) !== f.top2) return { reason: 'เลขบนกับ 2 ตัวบนไม่ตรงกัน' };
-  const bottom = f.bottom2 ?? f.last2;
+  const ruled = Boolean(full && rule && rule.len === top.length);
+  const fromRule = ruled ? top.slice(rule.at, rule.at + 2) : null;
+  let bottom = f.bottom2 ?? f.last2;
+  // unreadable 2 ตัวล่าง on a lottery whose rule gives it, while the prize agrees with its 3 ตัวบน box: take it from the prize
+  if (!bottom && ruled && f.top3) bottom = fromRule;
   if (!bottom) return { reason: 'อ่าน 2 ตัวล่างไม่ได้' };
   if (bottom.length !== bottomLen) return { reason: `2 ตัวล่าง ${bottom.length} หลัก ไม่ตรงกับที่หวยนี้ใช้ (${bottomLen} หลัก)` };
-  return { draw: { slug: lottery.slug, drawDate, drawTime: lottery.drawTime ?? null, topNumber: top, bottomNumber: bottom } };
+  if (ruled && bottom !== fromRule) return { reason: `2 ตัวล่าง ${bottom} ไม่ตรงกับรางวัลพิเศษ (หวยนี้ใช้หลักที่ ${rule.at + 1}–${rule.at + 2})` };
+  return { draw: { slug: lottery.slug, drawDate, drawTime: lottery.drawTime ?? null, topNumber: top, bottomNumber: bottom }, verified: ruled };
 }
 
 /**

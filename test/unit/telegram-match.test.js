@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeName, matchLottery, toDraw, compare, learnDateOffsets } from '../../src/telegram/match.js';
+import { compare, learnBottomRules, learnDateOffsets, matchLottery, normalizeName, toDraw } from '../../src/telegram/match.js';
 
 const bkk = (s) => new Date(`${s}+07:00`);
 const L = [
@@ -97,3 +97,31 @@ test('learnDateOffsets: previous-date labelling only where most draws show it', 
   const off = learnDateOffsets(rows, L);
   assert.deepEqual([off.get('dj-vip'), off.get('hs-vip-m'), off.get('nk-m')], [-1, 0, undefined]);
 });
+
+test('learnBottomRules: when 2 ตัวล่าง is always the same two digits of the full number (30 of the last 30)', () => {
+  const rows = [];
+  for (let i = 0; i < 30; i++) {
+    const top = String(10000 + i * 337).padStart(5, '0');
+    rows.push({ slug: 'lao', top, bottom: top.slice(0, 2) }); // digits 1–2
+    rows.push({ slug: 'hanoi', top, bottom: String((i * 7) % 100).padStart(2, '0') }); // unrelated
+  }
+  const rules = learnBottomRules(rows);
+  assert.deepEqual(rules.get('lao'), { at: 0, len: 5 });
+  assert.equal(rules.has('hanoi'), false);
+  assert.equal(learnBottomRules(rows.filter((r) => r.slug === 'lao').slice(0, 5)).has('lao'), false, 'too few draws to tell');
+});
+
+test('toDraw with the lottery rule for 2 ตัวล่าง: a reading against it is rejected, one that follows it is verified', () => {
+  const lot = L[0];
+  const drawAt = bkk('2026-12-31T10:35:00');
+  const shape = { topLen: 5, bottomLen: 2 };
+  const rule = { at: 0, len: 5 };
+  const ok = toDraw({ fields: { full: '98657', top3: '657', bottom2: '98' } }, lot, shape, 0, drawAt, rule);
+  assert.deepEqual([ok.draw.topNumber, ok.draw.bottomNumber, ok.verified], ['98657', '98', true]);
+  assert.match(toDraw({ fields: { full: '98657', top3: '657', bottom2: '08' } }, lot, shape, 0, drawAt, rule).reason, /2 ตัวล่าง/);
+  const derived = toDraw({ fields: { full: '98657', top3: '657' } }, lot, shape, 0, drawAt, rule);
+  assert.deepEqual([derived.draw.bottomNumber, derived.verified], ['98', true], 'unreadable 2 ตัวล่าง: the rule gives it (the prize agrees with its 3 ตัวบน box)');
+  assert.match(toDraw({ fields: { full: '98657' } }, lot, shape, 0, drawAt, rule).reason, /2 ตัวล่าง/, 'nothing to check the prize against: not derived');
+  assert.equal(toDraw({ fields: { full: '28613', top3: '613', bottom2: '91' } }, lot, shape, 0, drawAt).verified, false, 'no rule: not verified');
+});
+

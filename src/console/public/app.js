@@ -447,7 +447,7 @@ const pairText = (top, bottom) => `${top} · ล่าง ${bottom}`;
 /** "999999 · ล่าง 11 → 605203 · ล่าง 01": the old value struck through, the new one strong. */
 const change = (oldTop, oldBottom, newTop, newBottom) => h('span', { class: 'chg' },
   h('s', { text: pairText(oldTop, oldBottom) }), icon('arrow'), h('strong', { text: pairText(newTop, newBottom) }));
-const ORIGIN = { source: 'ระบบอัปเดตผล', manual: 'แก้โดยทีม', unlock: 'ยกเลิกการแก้ของทีม', telegram: 'เติมเลขเต็มจาก Telegram' };
+const ORIGIN = { source: 'ระบบอัปเดตผล', manual: 'แก้โดยทีม', unlock: 'ยกเลิกการแก้ของทีม', telegram: 'ระบบแก้จาก Telegram' };
 const originText = (r) => (r.origin === 'source' ? ORIGIN.source : `${ORIGIN[r.origin] ?? r.origin}${r.actorLabel ? ` · ${r.actorLabel}` : ''}`);
 
 /** Status of one stored draw: corrected by the team (how often), or confirmed by the team as it was. */
@@ -467,12 +467,12 @@ const reasonField = (placeholder = 'เช่น ตรวจกับประ�
   'บันทึกไว้ในประวัติการแก้ไขและบันทึกการเปลี่ยนแปลง');
 
 /** Admin: set the right numbers for one draw (also adds a draw that never came in). */
-function overrideDialog({ lottery, draw = null, onDone }) {
+function overrideDialog({ lottery, draw = null, suggest = null, reason = null, onDone }) {
   const dateInput = draw ? null : input({ name: 'date', type: 'date', required: true, value: todayKey(), max: todayKey() });
   const form = h('form', { class: 'form', novalidate: true },
     draw ? h('p', { class: 'note' }, 'ผลในระบบตอนนี้: ', h('strong', { class: 'num', text: pairText(draw.number, draw.bottom2) })) : field('งวดวันที่', dateInput),
-    h('div', { class: 'row fields' }, digits('top', 'ผลรางวัล', 16, draw?.number ?? ''), digits('bottom', '2 ตัวล่าง', 8, draw?.bottom2 ?? '')),
-    reasonField(),
+    h('div', { class: 'row fields' }, digits('top', 'ผลรางวัล', 16, suggest?.top ?? draw?.number ?? ''), digits('bottom', '2 ตัวล่าง', 8, suggest?.bottom ?? draw?.bottom2 ?? '')),
+    reasonField(reason ?? undefined),
     h('p', { class: 'callout', text: 'บันทึกแล้ว API ส่งเลขใหม่ภายใน 1 นาที เลขเดิมและเหตุผลเก็บไว้ในหน้า "การแก้ไขผล" ระบบจะไม่เขียนทับผลที่ทีมแก้' }),
     formMsg(),
     h('div', { class: 'modal-foot' },
@@ -789,14 +789,20 @@ function overdueCallout(overdue) {
 
 /** A result image read differently from what we store (24 h, still open): someone should check which one is right. */
 function mismatchCallout(items) {
+  // admin: after checking the official result, take the image's reading in one step (logged with the reason)
+  const useRead = (m) => (isAdmin() ? h('button', { class: 'btn sm', type: 'button', on: { click: () => overrideDialog({
+    lottery: { slug: m.slug, name: m.name }, draw: { drawDate: m.drawDate, number: m.storedTop, bottom2: m.storedBottom },
+    suggest: { top: m.topNumber, bottom: m.bottomNumber }, reason: 'เช่น ตรวจกับผลทางการแล้ว ค่าที่อ่านจากรูปถูก', onDone: () => route(),
+  }) } }, icon('edit'), 'ใช้ค่าที่อ่านจากรูป') : null);
   return h('div', { class: 'callout warn' },
     h('strong', { text: `ผลที่อ่านจากรูปไม่ตรงกับในระบบ ${int(items.length)} งวด` }),
-    h('span', { text: 'ระบบยังใช้ค่าเดิม ตรวจกับประกาศทางการ ถ้าค่าในระบบผิด ให้แก้ผลที่หน้าหวยนั้น' }),
+    h('span', { text: 'ระบบยังใช้ค่าเดิม ตรวจกับประกาศทางการ ถ้าค่าที่อ่านจากรูปถูก กด "ใช้ค่าที่อ่านจากรูป"' }),
     h('ul', { class: 'mismatches' }, items.map((m) => h('li', null,
       h('a', { href: `#/lotteries/${encodeURIComponent(m.slug)}` }, flagImg(m.flag), h('span', { text: `${m.name} · ${dateTh(m.drawDate)}` })),
       h('span', { class: 'mismatch-vals' },
         h('span', null, 'อ่านจากรูป ', h('strong', { class: 'num', text: pairText(m.topNumber, m.bottomNumber) })),
-        h('span', null, 'ในระบบ ', h('strong', { class: 'num', text: pairText(m.storedTop, m.storedBottom) })))))));
+        h('span', null, 'ในระบบ ', h('strong', { class: 'num', text: pairText(m.storedTop, m.storedBottom) }))),
+      useRead(m)))));
 }
 
 function correctionsPage(ctx) {
@@ -945,7 +951,7 @@ function keysPage(ctx) {
 // ---------- receiver ----------
 
 const TG_STATUS = {
-  inserted: ['ok', 'บันทึกแล้ว'], upgraded: ['ok', 'เติมเลขเต็ม'], confirmed: ['ok', 'ตรงกับที่มี'], read: ['info', 'อ่านได้'], mismatch: ['err', 'ไม่ตรง'],
+  inserted: ['ok', 'บันทึกแล้ว'], upgraded: ['ok', 'เติมเลขเต็ม'], corrected: ['wait', 'แก้ผลอัตโนมัติ'], confirmed: ['ok', 'ตรงกับที่มี'], read: ['info', 'อ่านได้'], mismatch: ['err', 'ไม่ตรง'],
   pending: ['wait', 'รอผล'], skipped: ['idle', 'ข้าม'],
 };
 
@@ -1020,7 +1026,7 @@ const assignButton = (r) => (isAdmin() && r.status === 'skipped'
 
 /** Which machine reads Telegram, the connection, today's outcomes and the latest posts. */
 /** "บันทึกแล้ว 34 · ตรงกับที่มี 3 · …" for one day's outcomes. */
-const dayCounts = (today = {}) => [['บันทึกแล้ว', today.inserted], ['เติมเลขเต็ม', today.upgraded], ['ตรงกับที่มี', today.confirmed],
+const dayCounts = (today = {}) => [['บันทึกแล้ว', today.inserted], ['เติมเลขเต็ม', today.upgraded], ['แก้ผลอัตโนมัติ', today.corrected], ['ตรงกับที่มี', today.confirmed],
   ['อ่านได้ (ยังไม่บันทึก)', today.read], ['ไม่ตรง', today.mismatch], ['รอผล', today.pending], ['ข้าม', today.skipped]]
   .filter(([, n]) => n).map(([label, n]) => `${label} ${int(n)}`).join(' · ') || 'ยังไม่มีโพสต์วันนี้';
 
@@ -1194,7 +1200,8 @@ const ACTIONS = {
   'login.recovery_code': 'เข้าระบบด้วยรหัสสำรอง', 'me.recovery_codes': 'สร้างรหัสสำรองใหม่',
   'draw.corrected': 'ระบบอัปเดตผล', 'draw.conflict': 'ผลที่ทีมแก้ไม่ตรงกับข้อมูลที่เข้ามา', 'draw.override': 'แก้ผล', 'draw.lock': 'ยืนยันผล',
   'draw.unlock': 'ยกเลิกการแก้ของทีม', 'draw.telegram': 'บันทึกผลจาก Telegram', 'draw.telegram_mismatch': 'ผลที่อ่านจากรูปไม่ตรงกับในระบบ',
-  'draw.telegram_assign': 'บันทึกผลจากโพสต์ที่ข้าม', 'draw.telegram_complete': 'เติมเลขเต็มจาก Telegram',
+  'draw.telegram_assign': 'บันทึกผลจากโพสต์ที่ข้าม', 'draw.telegram_complete': 'เติมเลขเต็มจาก Telegram', 'draw.telegram_correct': 'ระบบแก้ผลจาก Telegram',
+  'lottery.auto_status': 'ระบบปรับสถานะหวยตามผล',
 };
 const FIELDS = { name: 'ชื่อ', role: 'สิทธิ์', isActive: 'สถานะ', allowedOrigins: 'เว็บที่อนุญาต', rateLimitPerMin: 'จำกัด/นาที' };
 function showValue(field, v) {
@@ -1213,6 +1220,10 @@ function changesText(details) {
   if (pairOf(details.locked)) return `ทีมแก้ไว้ ${pairOf(details.locked)} · ข้อมูลที่เข้ามา ${pairOf(details.source)}`;
   if (pairOf(details.read)) return `อ่านจากรูป ${pairOf(details.read)} · ในระบบ ${pairOf(details.stored)}`;
   if (typeof details.left === 'number') return `เหลือรหัสสำรอง ${int(details.left)}`;
+  if (Array.isArray(details.opened) || Array.isArray(details.closed)) {
+    return [details.opened?.length ? `เปิด (มีผลใน 35 วัน): ${details.opened.join(', ')}` : null,
+      details.closed?.length ? `ปิด (ไม่มีผลเกิน 35 วัน): ${details.closed.join(', ')}` : null].filter(Boolean).join(' · ');
+  }
   const parts = Object.entries(details).filter(([k, v]) => FIELDS[k] && Array.isArray(v)).map(([k, [from, to]]) => `${FIELDS[k]}: ${showValue(k, from)} → ${showValue(k, to)}`);
   if (details.role && !Array.isArray(details.role)) parts.push(`สิทธิ์: ${showValue('role', details.role)}`);
   return parts.length ? parts.join(' · ') : null;

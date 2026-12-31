@@ -70,6 +70,24 @@ export function createLotteriesRepo(db) {
       return rows.map((r) => ({ ...toRow(r), draws: Number(r.draws) }));
     },
 
+    /**
+     * Open the lotteries with a result since `since` (YYYY-MM-DD), close those without one. Returns the names changed.
+     * @returns {Promise<{ opened: string[], closed: string[] }>}
+     */
+    async syncActive({ since }) {
+      const [rows] = await db.query(
+        `SELECT l.slug, l.name_th AS nameTh, l.is_active AS isActive,
+                EXISTS (SELECT 1 FROM draws d WHERE d.lottery_slug = l.slug AND d.draw_date >= ?) AS drew
+         FROM lotteries l`,
+        [since],
+      );
+      const open = rows.filter((r) => !Number(r.isActive) && Number(r.drew));
+      const close = rows.filter((r) => Number(r.isActive) && !Number(r.drew));
+      if (open.length) await db.query('UPDATE lotteries SET is_active = 1 WHERE slug IN (?)', [open.map((r) => r.slug)]);
+      if (close.length) await db.query('UPDATE lotteries SET is_active = 0 WHERE slug IN (?)', [close.map((r) => r.slug)]);
+      return { opened: open.map((r) => r.nameTh), closed: close.map((r) => r.nameTh) };
+    },
+
     async counts() {
       const [[r]] = await db.query(
         'SELECT COUNT(*) AS total, COALESCE(SUM(is_active), 0) AS active FROM lotteries',
