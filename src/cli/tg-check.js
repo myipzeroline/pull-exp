@@ -1,5 +1,5 @@
 // Read past channel posts (nothing is written or forwarded) and compare them with the results we store.
-//   npm run tg:check -- --days 3
+//   npm run tg:check -- --days 3 [--channel 2]   (stop the server first: it uses the same Telegram session)
 import { parseArgs } from 'node:util';
 import { loadConfig, loadDotEnv } from '../config.js';
 import { createPool } from '../db/pool.js';
@@ -10,19 +10,23 @@ import { createCardReader } from '../telegram/ocr.js';
 import { createTelegramCollector } from '../telegram/collector.js';
 import { runCli, UsageError } from './run.js';
 
-const USAGE = 'Usage: npm run tg:check -- --days 3   (1–14 days back; read-only)';
+const USAGE = 'Usage: npm run tg:check -- --days 3 [--channel 2]   (1–14 days back; one channel by its number, or all; read-only)';
 const silent = { info() {}, warn() {}, error() {}, debug() {} };
 
 await runCli(async () => {
-  const { values } = parseArgs({ options: { days: { type: 'string', default: '3' } } });
+  const { values } = parseArgs({ options: { days: { type: 'string', default: '3' }, channel: { type: 'string' } } });
   const days = Number(values.days);
   if (!Number.isInteger(days) || days < 1 || days > 14) throw new UsageError('--days must be between 1 and 14');
+  const only = values.channel === undefined ? null : Number(values.channel);
+  if (only !== null && (!Number.isInteger(only) || only < 1)) throw new UsageError('--channel must be a channel number (1 = the first in TG_SOURCE_CHANNEL)');
 
   loadDotEnv();
   const config = loadConfig();
   const tg = config.telegram;
   const problem = telegramProblem(tg);
   if (problem) throw new UsageError(problem);
+  const names = tg.channels.length ? tg.channels : [tg.channel];
+  if (only !== null && only > names.length) throw new UsageError(`--channel ${only}: TG_SOURCE_CHANNEL has ${names.length} channel(s)`);
 
   const pool = createPool(config.db);
   const client = await connectTelegram(tg);
@@ -34,7 +38,8 @@ await runCli(async () => {
     await adapter.resolve();
     const collector = createTelegramCollector({ adapter, reader, repos, log: silent, config: { ...tg, fillIn: false } });
     const from = new Date(Date.now() - days * 86_400_000);
-    for (const [i, name] of (tg.channels.length ? tg.channels : [tg.channel]).entries()) {
+    for (const [i, name] of names.entries()) {
+      if (only !== null && i + 1 !== only) continue;
       if (!adapter.available().includes(name)) {
         console.log(`\nช่อง ${i + 1} (@${name}): เปิดช่องไม่ได้ — ${adapter.problems[name]}`);
         continue;

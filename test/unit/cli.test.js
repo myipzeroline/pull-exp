@@ -76,6 +76,14 @@ test('tg:check: a bad --days is rejected before anything connects', () => {
   assert.ok(!hasStackTrace(output), output);
 });
 
+test('tg:check: a bad --channel is rejected before anything connects', () => {
+  const { status, output } = runCli('src/cli/tg-check.js', ['--channel', '0']);
+  assert.equal(status, 1);
+  assert.match(output, /--channel must be a channel number/);
+  assert.match(output, /--channel 2/);
+  assert.ok(!hasStackTrace(output), output);
+});
+
 test('tg:setup and tg:login explain missing settings without a stack trace', () => {
   for (const script of ['src/cli/tg-setup.js', 'src/cli/tg-login.js']) {
     const { status, output } = runCli(script, []);
